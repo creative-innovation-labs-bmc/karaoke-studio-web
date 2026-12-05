@@ -581,24 +581,29 @@ $('exportMp4').onclick=async()=>{
   finally{conversion=null;states.rendering=false;progress.hidden=true;setButtons();paint();}
 };
 
-let galleryPage=0;
-function paginate() {
-  const gallery=$('gallery');
-  const available=examples.map((e,i)=>({e,i})).filter(({e})=>$('filter').value==='All templates'||groupNames[e.values.technique]===$('filter').value);
-  const columns=Math.min(6,Math.max(1,Math.floor((gallery.clientWidth+1)/165)));
-  const pages=Math.ceil(available.length/columns);
-  galleryPage=clamp(galleryPage,0,pages-1);
-  const first=galleryPage*columns, last=Math.min(first+columns,available.length);
-  const shown=new Set(available.slice(first,last).map(({i})=>i));
-  gallery.style.setProperty('--columns',columns);
-  cards.forEach(({button},i)=>button.hidden=!shown.has(i));
-  $('galleryRange').textContent=(first+1)+'–'+last+' of '+available.length;
-  $('prevTemplates').disabled=!galleryPage;
-  $('nextTemplates').disabled=galleryPage>=pages-1;
+const gallery=$('gallery');
+function updateGalleryNavigation(){
+  const left=gallery.getBoundingClientRect().left;
+  const right=left+gallery.clientWidth;
+  const matches=cards.filter(({button})=>!button.hidden);
+  const visible=matches.map(({button},index)=>{
+    const rect=button.getBoundingClientRect();
+    return rect.right>left+1 && rect.left<right-1 ? index+1 : 0;
+  }).filter(Boolean);
+  if(visible.length)$('galleryRange').textContent=visible[0]+'–'+visible.at(-1)+' of '+matches.length;
+  $('prevTemplates').disabled=gallery.scrollLeft<=1;
+  $('nextTemplates').disabled=gallery.scrollLeft+gallery.clientWidth>=gallery.scrollWidth-1;
 }
-$('filter').onchange=()=>{galleryPage=0;paginate();};
-for(const [id,direction] of [['prevTemplates',-1],['nextTemplates',1]]) $(id).onclick=()=>{galleryPage+=direction;paginate();};
-new ResizeObserver(paginate).observe($('gallery'));paginate();
+$('filter').onchange=()=>{
+  cards.forEach(({button},i)=>button.hidden=$('filter').value!=='All templates'&&groupNames[examples[i].values.technique]!==$('filter').value);
+  gallery.scrollLeft=0;updateGalleryNavigation();
+};
+for(const [id,direction] of [['prevTemplates',-1],['nextTemplates',1]]){
+  $(id).onclick=()=>gallery.scrollBy({left:direction*gallery.clientWidth*.85,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+}
+gallery.addEventListener('scroll',updateGalleryNavigation,{passive:true});
+new ResizeObserver(updateGalleryNavigation).observe(gallery);
+updateGalleryNavigation();
 
 function dataUrl(file){
   return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(file);});
