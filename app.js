@@ -1,1 +1,653 @@
-document.documentElement.classList.add('js');
+import {Movie,encodeFrame} from './movie.js';
+import {cueText,estimatedCue,importLyrics,stamp,exportSrt,exportAss,ZipWriter} from './karaoke.js';
+const $ = id => document.getElementById(id);
+const preview = $('canvas');
+const audio = $('audio');
+const fontFiles=new Map();
+let linkedMedia='';
+let videoFile=null,iconImage=null,iconData='',tinted=null,tintKey='',conversion=null;
+const styleIds = ['size','fps','font','fontSize','position','textColour','highlight','stroke','weight','slant','technique','marker','markerColour','backing','outlineColour','shadow','shadowColour','blur','shadowX','shadowY','tint','iconScale'];
+const states = {cues:[],name:'karaoke',time:0,selected:null,active:null,playing:false,rendering:false,cancel:false,audioUrl:null};
+let anchor = 0;
+let started = 0;
+let tickId = 0;
+let cueButtons = new Map();
+const fullDuration = () => Math.max(Number.isFinite(audio.duration) ? audio.duration : 0,...states.cues.map(cue => cue.end),0);
+const clamp = (n,min,max) => Math.min(max,Math.max(min,n));
+function styleOptions() {
+  const [width,height] = $('size').value.split('x').map(Number);
+  return {...Object.fromEntries(styleIds.map(id=>[id,$(id).value])),width,height,fps:Number($('fps').value),font:$('font').value,weight:$('weight').value,slant:$('slant').value,
+    fontSize:clamp(Number($('fontSize').value)||6,2,16),position:Number($('position').value),
+    textColour:$('textColour').value,highlight:$('highlight').value,stroke:Number($('stroke').value)};
+}
+const activeAt = (cues,t) => {
+  for (let i=cues.length-1;i>=0;i--) {
+    const cue = cues[i];
+    if (t >= cue.start && t < cue.end) return cue;
+  }
+  return null;
+};
+
+function draw(canvas, style, cue, time) {
+  const ctx = canvas.getContext('2d');
+  const width = canvas.width;
+  const height = canvas.height;
+  ctx.clearRect(0,0,width,height);
+  if (!cue) return {top:0,bottom:0};
+
+  const lines = [[]];
+  for(const part of cue.parts) {
+    part.text.split('\n').forEach((text,i) => {
+      if (i) lines.push([]);
+      if (text) lines.at(-1).push({...part,text});
+    });
+  }
+  let fontSize = Math.min(width,height)*style.fontSize/100;
+  const setFont = () => { ctx.font = style.slant+' '+style.weight+' '+fontSize+'px "'+style.font+'", sans-serif'; };
+  const measure = row => row.reduce((w,part) => w+ctx.measureText(part.text).width,0);
+  setFont();
+  const widest = Math.max(...lines.map(measure));
+  if (widest > width*.9) {
+    fontSize *= width*.9/widest;
+    setFont();
+  }
+  if (fontSize*lines.length*1.12 > height*.60) {
+    fontSize = height*.60/(lines.length*1.12);
+    setFont();
+  }
+  ctx.textBaseline = 'alphabetic';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = fontSize * style.stroke || 1;
+  ctx.strokeStyle = style.outlineColour;
+  const relative = time-cue.start;
+  const gap = fontSize*1.12;
+  const baseline = clamp(height*style.position/100,fontSize+(lines.length-1)*gap,height-fontSize*.25);
+  lines.forEach((line,i) => {
+    let x = (width-measure(line))/2;
+    const y = baseline-(lines.length-1-i)*gap;
+    const placements = line.map(part => {
+      const w = ctx.measureText(part.text).width;
+      const position = {part,x,w};
+      x += w;
+      return position;
+    });
+    const active = placements.find(({part}) => part.from!==null && relative>=part.from && relative<part.to);
+    const progress = active ? clamp((relative-active.part.from)/(active.part.to-active.part.from),0,1) : 0;
+    if (active && style.technique==='plate') {
+      const h=fontSize, hop=Math.sin(Math.PI*progress)*h*.12;
+      ctx.fillStyle=style.backing;
+      ctx.beginPath(); ctx.roundRect(active.x-h*.07,y-h*.87-hop,ctx.measureText(active.part.text.trimEnd()).width+h*.14,h*1.12,h*.14); ctx.fill();
+    }
+    for(const pos of placements) {
+      const {part,x,w}=pos;
+      const timed=part.from!==null;
+      const onset=relative-part.from;
+      if(style.technique==='rise' && timed && onset<0) continue;
+      ctx.save();
+      if(style.technique==='rise' && timed) {
+        const entrance=clamp(onset/Math.min(.18,Math.max(.02,(part.to-part.from)*.5)),0,1);
+        ctx.translate(0,fontSize*.35*(1-entrance)**2); ctx.globalAlpha=entrance;
+      }
+      if(style.shadow==='1') {
+        ctx.shadowColor=style.shadowColour;
+        ctx.shadowBlur=clamp(+style.blur,0,50)*fontSize/100;
+        ctx.shadowOffsetX=clamp(+style.shadowX,-50,50)*fontSize/100;
+        ctx.shadowOffsetY=clamp(+style.shadowY,-50,50)*fontSize/100;
+      }
+      if(style.stroke) { ctx.strokeText(part.text,x,y); ctx.shadowColor='transparent'; }
+      ctx.fillStyle=pos===active && style.technique!=='sweep' ? style.highlight : style.textColour;
+      ctx.fillText(part.text,x,y);
+      ctx.shadowColor='transparent';
+      if(style.technique==='sweep' && timed && onset>=0) {
+        const fill=part.sweep && part.to>part.from ? clamp(onset/(part.to-part.from),0,1) : 1;
+        if(fill<1) {ctx.beginPath();ctx.rect(x,y-fontSize*1.6,w*fill,fontSize*2.5);ctx.clip();}
+        ctx.fillStyle=style.highlight;ctx.fillText(part.text,x,y);
+      }
+      ctx.restore();
+    }
+    if(active && style.marker) {
+      const next=placements[placements.indexOf(active)+1];
+      const centre=p=>p.x+ctx.measureText(p.part.text.trimEnd()).width/2;
+      const bx=centre(active)+(next ? centre(next)-centre(active) : 0)*progress;
+      const by=y-fontSize*(1.04+.44*Math.sin(Math.PI*progress));
+      ctx.save();ctx.fillStyle=style.markerColour;
+      const scale=clamp(Number(style.iconScale)||100,25,300)/100;
+      ctx.translate(bx,by);ctx.scale(scale,scale);ctx.translate(-bx,-by);
+      if(style.marker==='custom') {
+        if(iconImage){const image=markerImage(style), side=fontSize*.52, ratio=Math.min(side/image.width,side/image.height);ctx.drawImage(image,bx-image.width*ratio/2,by-image.height*ratio/2,image.width*ratio,image.height*ratio);}
+      } else if(style.marker==='ball') {ctx.beginPath();ctx.arc(bx,by,fontSize*.105,0,2*Math.PI);ctx.fill();}
+      else {ctx.textAlign='center';ctx.textBaseline='middle';ctx.font='bold '+fontSize*.4+'px sans-serif';ctx.fillText(style.marker==='star'?'★':'♪',bx,by);}
+      ctx.restore();
+    }
+  });
+  return {top:Math.max(0,Math.floor(baseline-(lines.length-1)*gap-fontSize*3.1)),bottom:Math.min(height,Math.ceil(baseline+fontSize*2.6))};
+}
+
+function report(message,error=false) {
+  $('status').textContent = message;
+  $('status').classList.toggle('error',error);
+}
+function paint() {
+  const config = styleOptions();
+  if (preview.width !== config.width/2 || preview.height !== config.height/2) {
+    preview.width = config.width/2;
+    preview.height = config.height/2;
+  }
+  const cue = activeAt(states.cues,states.time);
+  draw(preview,config,cue,states.time);
+  if (cue !== states.active) {
+    cueButtons.get(states.active)?.classList.remove('active');
+    cueButtons.get(cue)?.classList.add('active');
+    states.active = cue;
+  }
+  const length = fullDuration();
+  $('scrub').max = length || 1;
+  $('scrub').value = states.time;
+  $('scrub').disabled = !length || states.rendering;
+  $('clock').value = stamp(states.time,2).replace(/^00:/,'') + ' / ' + stamp(length,2).replace(/^00:/,'');
+  $('formatLabel').textContent = config.width+' × '+config.height+' · '+config.fps+' fps';
+}
+function setButtons() {
+  const have = states.cues.length>0;
+  $('play').disabled = !fullDuration() || states.rendering;
+  for (const id of ['exportAss','exportSrt','exportPng','exportMov']) $(id).disabled = !have || states.rendering;
+  $('exportMp4').disabled=!have || !videoFile || !audio.videoWidth || states.rendering;
+  $('gallery').inert=states.rendering;
+  for(const id of ['saveProject','openProject','saveTemplate','openTemplate']) $(id).disabled=states.rendering;
+  $('iconFile').disabled=states.rendering;
+  $('cancelRender').hidden = !states.rendering;
+  for (const id of ['demo','lyrics','audioFile','preset','fontFile','looks','lookName','saveLook',...styleIds]) $(id).disabled = states.rendering;
+}
+function pause() {
+  states.playing = false;
+  cancelAnimationFrame(tickId);
+  audio.pause();
+  $('play').textContent = 'Play';
+}
+function tick(now) {
+  if (!states.playing) return;
+  const synced = !audio.paused && !audio.ended && Number.isFinite(audio.duration);
+  states.time = Math.min(fullDuration(),synced ? audio.currentTime : anchor+(now-started)/1000);
+  if (synced) { anchor = states.time; started = now; }
+  paint();
+  if (states.time >= fullDuration()) pause();
+  else tickId = requestAnimationFrame(tick);
+}
+function seek(time) {
+  states.time = clamp(time,0,fullDuration());
+  anchor = states.time;
+  started = performance.now();
+  if (Number.isFinite(audio.duration)) {
+    audio.currentTime = Math.min(states.time,audio.duration);
+    if (states.playing && states.time<audio.duration) audio.play().catch(() => {});
+  }
+  paint();
+}
+function play() {
+  if (states.playing) { pause(); return; }
+  if (states.time>=fullDuration()) seek(0);
+  states.playing = true;
+  $('play').textContent = 'Pause';
+  anchor = states.time;
+  started = performance.now();
+  if (Number.isFinite(audio.duration) && states.time<audio.duration) {
+    audio.currentTime = states.time;
+    audio.play().catch(() => report('Audio playback is unavailable. The preview will run silently.',true));
+  }
+  tickId = requestAnimationFrame(tick);
+}
+function selectCue(cue) {
+  states.selected = cue;
+  $('editor').hidden = !cue;
+  for (const [entry,button] of cueButtons) button.setAttribute('aria-pressed',String(entry===cue));
+  if (!cue) return;
+  $('cueText').value = cueText(cue);
+  $('cueStart').value = Number(cue.start.toFixed(3));
+  $('cueEnd').value = Number(cue.end.toFixed(3));
+}
+function updateCues() {
+  cueButtons = new Map();
+  const list = $('cues');
+  list.replaceChildren();
+  states.active = null;
+  for (const cue of states.cues) {
+    const button = Object.assign(document.createElement('button'),{type:'button',className:'cue'});
+    const time = Object.assign(document.createElement('span'),{className:'cue-time',textContent:stamp(cue.start,2).replace(/^00:/,'')});
+    const label = Object.assign(document.createElement('span'),{textContent:cueText(cue)});
+    button.append(time,label);
+    button.addEventListener('click',() => {
+      if (states.rendering) return;
+      pause();
+      selectCue(cue);
+      seek(cue.start);
+    });
+    cueButtons.set(cue,button);
+    list.append(button);
+  }
+  const estimateCount = states.cues.filter(cue => cue.estimated).length;
+  $('count').textContent = states.cues.length+' cues';
+  if (!states.cues.length) {
+    const hint = Object.assign(document.createElement('p'),{className:'body micro',textContent:'Import an ASS, SSA or SRT file to start.'});
+    list.append(hint);
+  }
+  selectCue(states.selected);
+  paint();
+  setButtons();
+  return estimateCount;
+}
+function loadCues(cues,name,skipped=0) {
+  pause();
+  states.selected = null;
+  states.cues = cues;
+  states.name = name.replace(/\.(ass|ssa|srt)$/i,'');
+  $('lyricName').textContent = name;
+  const estimates = updateCues();
+  seek(0);
+  report(estimates
+    ? estimates+' cues use estimated word timing.'+(skipped?' Skipped '+skipped+' invalid cues.':'')
+    : 'Imported karaoke timings.'+(skipped?' Skipped '+skipped+' invalid cues.':''));
+}
+function download(blob,name) {
+  const url = URL.createObjectURL(blob);
+  const link = Object.assign(document.createElement('a'),{href:url,download:name});
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url),60_000);
+}
+const asPng = canvas => new Promise((resolve,reject) => canvas.toBlob(
+  blob => blob ? resolve(blob) : reject(new Error('The browser could not encode a PNG frame.')),'image/png'));
+async function exportPng() {
+  pause();
+  const style = styleOptions();
+  const cues = states.cues;
+  const total = Math.ceil(fullDuration()*style.fps);
+  if (total>18_000) { report('This export exceeds 18,000 frames. Choose a lower frame rate or a shorter source.',true); return; }
+  const canvas = document.createElement('canvas');
+  canvas.width = style.width;
+  canvas.height = style.height;
+  const zip = new ZipWriter();
+  const progress = $('progress');
+  const name = states.name;
+  states.rendering = true;
+  states.cancel = false;
+  progress.hidden = false;
+  progress.max = total;
+  progress.value = 0;
+  selectCue(null);
+  setButtons();
+  paint();
+  report('Rendering '+total.toLocaleString()+' transparent frames…');
+  try {
+    await readyFont(style);
+    const blank = await asPng(canvas);
+    for(let i=0;i<total;i++) {
+      if (states.cancel) { report('Render cancelled.'); return; }
+      const t = i/style.fps;
+      const cue = activeAt(cues,t);
+      if (cue) draw(canvas,style,cue,t);
+      const png = cue ? await asPng(canvas) : blank;
+      await zip.add('karaoke_'+String(i+1).padStart(6,'0')+'.png',png);
+      if (zip.size>750_000_000) throw new Error('This render exceeds the in-browser size limit. Try a smaller frame size or lower frame rate.');
+      if (i%12===0 || i+1===total) {
+        progress.value = i+1;
+        await new Promise(resolve => setTimeout(resolve,0));
+      }
+    }
+    if (states.cancel) { report('Render cancelled.'); return; }
+    download(zip.finish(),name+'-'+style.fps+'fps-PNG.zip');
+    report(total.toLocaleString()+' transparent PNG frames exported at '+style.fps+' fps.');
+  } catch(error) { report(error.message,true); }
+  finally {
+    states.rendering = false;
+    progress.hidden = true;
+    setButtons();
+    paint();
+  }
+}
+
+$('demo').addEventListener('click',() => {
+  const demo = '[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n'
+    + 'Dialogue: 0,0:00:00.50,0:00:03.30,Default,,0,0,0,,{\\kf55}Take {\\kf30}a {\\kf75}breath, {\\kf50}then {\\kf70}sing\n'
+    + 'Dialogue: 0,0:00:03.50,0:00:07.00,Default,,0,0,0,,{\\kf60}Watch {\\kf30}the {\\kf70}colour {\\kf45}move {\\kf45}with {\\kf100}you';
+  loadCues(importLyrics(demo,'Demo.ass').cues,'Demo.ass');
+  seek(.94);
+});
+$('lyrics').addEventListener('change',async event => {
+  const file = event.target.files[0];
+  if (!file) return;
+  event.target.value = '';
+  try {
+    let content;
+    const bytes = await file.arrayBuffer();
+    const mark = new Uint8Array(bytes,0,Math.min(2,bytes.byteLength));
+    if (mark[0]===255&&mark[1]===254) content = new TextDecoder('utf-16le').decode(bytes);
+    else if (mark[0]===254&&mark[1]===255) content = new TextDecoder('utf-16be').decode(bytes);
+    else content = new TextDecoder('utf-8').decode(bytes);
+    const {cues,skipped} = importLyrics(content,file.name);
+    loadCues(cues,file.name,skipped);
+  } catch(error) { report(error.message,true); }
+});
+$('audioFile').addEventListener('change',event => {
+  const file = event.target.files[0];
+  if (!file) return;
+  event.target.value = '';
+  pause();
+  if (states.audioUrl) URL.revokeObjectURL(states.audioUrl);
+  states.audioUrl = URL.createObjectURL(file);
+  videoFile=(file.type==='video/mp4'||/\.mp4$/i.test(file.name))?file:null;
+  audio.hidden=!videoFile;
+  audio.src = states.audioUrl;
+  setButtons();
+  linkedMedia=file.name; $('audioName').textContent=file.name;
+});
+audio.addEventListener('loadedmetadata',() => { seek(0); setButtons(); });
+audio.addEventListener('error',() => { report('This media file could not be decoded by your browser.',true); paint(); setButtons(); });
+$('play').addEventListener('click',play);
+$('scrub').addEventListener('input',event => seek(Number(event.target.value)));
+for (const id of styleIds) $(id).addEventListener('input',paint);
+$('cancelEdit').addEventListener('click',() => selectCue(null));
+$('editor').addEventListener('submit',event => {
+  event.preventDefault();
+  const cue = states.selected;
+  if (!cue || states.rendering) return;
+  const start = Number($('cueStart').value), end = Number($('cueEnd').value);
+  const text = $('cueText').value.trim();
+  if (start<0 || end<=start || !text) { report('Enter lyrics and an end time after the cue start.',true); return; }
+  const ratio = (end-start)/(cue.end-cue.start);
+  const updated = text!==cueText(cue) ? estimatedCue(start,end,text) : {...cue,start,end,
+    parts:cue.parts.map(part => part.from===null ? part : {...part,from:part.from*ratio,to:part.to*ratio})};
+  states.cues = states.cues.map(entry => entry===cue ? updated : entry).sort((a,b) => a.start-b.start || a.end-b.end);
+  states.selected = updated;
+  updateCues();
+  seek(start);
+  report(updated.estimated ? 'Cue saved with estimated word timings.' : 'Cue saved.');
+});
+$('exportAss').addEventListener('click',() => {
+  download(new Blob([exportAss(states.cues,styleOptions())],{type:'text/plain'}),states.name+'.ass');
+  report('ASS exported with karaoke timings.');
+});
+$('exportSrt').addEventListener('click',() => {
+  download(new Blob([exportSrt(states.cues)],{type:'text/plain'}),states.name+'.srt');
+  report('SRT exported with line timings.');
+});
+$('exportPng').addEventListener('click',exportPng);
+$('cancelRender').addEventListener('click',() => { states.cancel = true; conversion?.cancel().catch(()=>{}); });
+updateCues();
+$('fontFile').onchange = async event => {
+  const file=event.target.files[0];
+  if (!file) return;
+  event.target.value='';
+  try {
+    const family=file.name.replace(/\.[^.]+$/,'').replace(/[^\p{L}\p{N} _-]/gu,' ') || 'Imported font';
+    const face=await new FontFace(family,await file.arrayBuffer()).load();
+    document.fonts.add(face);
+    fontFiles.set(family,file);
+    if (![...$('font').options].some(o=>o.value===family)) $('font').add(new Option(family,family));
+    $('font').value=family;
+    paint(); report('Loaded '+family+'.');
+  } catch { report('Could not load this font. Try a TTF, OTF, WOFF or WOFF2 file.',true); }
+};
+$('exportMov').onclick = async () => {
+  pause();
+  const style=styleOptions(), total=Math.ceil(fullDuration()*style.fps);
+  const filename=states.name+'-'+style.fps+'fps-animation.mov';
+  let stream, chunks=[], chunkBytes=0;
+  async function flush() {
+    if(stream && chunks.length) {
+      await stream.write(new Blob(chunks)); chunks=[]; chunkBytes=0;
+    }
+  }
+  states.rendering=true; states.cancel=false; selectCue(null); setButtons(); paint();
+  const progress=$('progress');
+  try {
+    if(window.showSaveFilePicker) {
+      try {
+        const handle=await window.showSaveFilePicker({suggestedName:filename,types:[{description:'QuickTime movie',accept:{'video/quicktime':['.mov']}}]});
+        stream=await handle.createWritable();
+      } catch(e) { if(e.name!=='SecurityError') throw e; }
+    }
+    const movie=new Movie(style.width,style.height,style.fps,async data=>{
+      chunks.push(data); chunkBytes+=data.byteLength;
+      if(stream && chunkBytes>=1024*1024) await flush();
+    });
+    const canvas=document.createElement('canvas');
+    canvas.width=style.width; canvas.height=style.height;
+    const ctx=canvas.getContext('2d',{willReadFrequently:true});
+    let previous={top:0,bottom:0,pixels:new Uint32Array()};
+    progress.max=total; progress.value=0; progress.hidden=false;
+    await readyFont(style);
+    await movie.begin();
+    for(let i=0;i<total;i++) {
+      if(states.cancel) throw new DOMException('Cancelled','AbortError');
+      const t=i/style.fps;
+      const band=draw(canvas,style,activeAt(states.cues,t),t);
+      band.pixels=band.bottom>band.top ? new Uint32Array(ctx.getImageData(0,band.top,canvas.width,band.bottom-band.top).data.buffer) : new Uint32Array();
+      const key=i%(style.fps*2)===0;
+      await movie.frame(encodeFrame(canvas.width,canvas.height,band,previous,key),key);
+      previous=band;
+      if(i%8===0) {
+        progress.value=i+1;
+        report('Encoding Animation MOV · '+(i+1).toLocaleString()+' / '+total.toLocaleString()+' frames');
+        await new Promise(resolve=>setTimeout(resolve,0));
+      }
+    }
+    await movie.finish();
+    if(stream) { await flush(); await stream.close(); stream=null; }
+    else download(new Blob(chunks,{type:'video/quicktime'}),filename);
+    report('Exported one transparent Animation MOV at '+style.fps+' fps.');
+  } catch(e) {
+    if(stream) await stream.abort().catch(()=>{});
+    report(e.name==='AbortError'?'Export cancelled.':e.message,e.name!=='AbortError');
+  } finally { states.rendering=false; progress.hidden=true; setButtons(); paint(); }
+};
+
+function readyFont(style) {
+  return document.fonts.load(style.slant+' '+style.weight+' 32px "'+style.font+'"');
+}
+document.fonts.addEventListener('loadingdone',paint);
+const lookKey='karaoke.techniques.v1';
+function readLooks() {try{return JSON.parse(localStorage.getItem(lookKey)||'[]');}catch{return [];}}
+function refreshLooks() {
+  $('looks').replaceChildren(new Option('Choose technique',''));
+  readLooks().forEach(item=>$('looks').add(new Option(item.name,item.name)));
+}
+const lookIds=styleIds.filter(id=>!['size','fps'].includes(id));
+$('saveLook').onclick=()=>{
+  const name=$('lookName').value.trim();
+  if(!name){report('Give this technique a name first.',true);return;}
+  const values=Object.fromEntries(lookIds.map(id=>[id,$(id).value]));
+  const items=readLooks().filter(item=>item.name!==name);
+  items.push({name,values,icon:values.marker==="custom"?iconData:""});
+  try{localStorage.setItem(lookKey,JSON.stringify(items));refreshLooks();$('looks').value=name;report('Technique saved in this browser.');}
+  catch{report('This browser could not save the technique.',true);}
+};
+$('looks').onchange=async()=>{
+  const look=readLooks().find(item=>item.name===$('looks').value);
+  if(!look)return;
+  const missing=![...$('font').options].some(o=>o.value===look.values.font);
+  for(const id of lookIds)if(look.values[id]!==undefined && !(missing && id==='font'))$(id).value=look.values[id];
+  if(look.icon) await setIcon(look.icon);
+  clearSelection(); $('lookName').value=look.name;paint();
+  report(missing?'Load the custom font file for '+look.values.font+' to finish restoring this technique.':'Technique restored.');
+};
+refreshLooks();
+async function setIcon(data) {
+  const image=new Image();image.src=data;await image.decode();
+  if(!image.naturalWidth||!image.naturalHeight)throw new Error('The icon has no drawable dimensions.');
+  iconImage=image; iconData=data; tinted=null;
+}
+function markerImage(style) {
+  if(style.tint!=='tint')return iconImage;
+  if(tinted && tintKey===style.markerColour)return tinted;
+  const ratio=384/Math.max(iconImage.width,iconImage.height);
+  tinted=document.createElement('canvas');
+  tinted.width=Math.max(1,Math.round(iconImage.width*ratio));tinted.height=Math.max(1,Math.round(iconImage.height*ratio));
+  const c=tinted.getContext('2d');c.drawImage(iconImage,0,0,tinted.width,tinted.height);
+  c.globalCompositeOperation='source-in'; c.fillStyle=style.markerColour;c.fillRect(0,0,tinted.width,tinted.height);
+  tintKey=style.markerColour;return tinted;
+}
+$('iconFile').onchange=async event=>{
+  const file=event.target.files[0];event.target.value='';if(!file)return;
+  try{
+    const reader=new FileReader();
+    const data=await new Promise((resolve,reject)=>{reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(file);});
+    await setIcon(data);$('marker').value='custom';clearSelection();conditionalControls();paint();report('Loaded '+file.name+'.');
+  }catch{report('Could not read this image. Choose a PNG or a self-contained SVG.',true);}
+};
+
+const templateRows=[
+ ['Studio lime','sweep','Open Sans','#c7f97c','','#34472e'],
+ ['Golden hour','sweep','PT Serif','#ffd492','','#594132'],
+ ['Bubblegum','plate','Verdana','#ffffff','ball','#b32476'],
+ ['Film titles','rise','PT Serif','#ffe7c7','','#363638'],
+ ['Disco star','word','Open Sans','#ffe06e','star','#45366a'],
+ ['Indigo ink','plate','PT Serif','#fff3cd','','#5550a5'],
+ ['Blue note','sweep','PT Serif','#89deff','note','#334768'],
+ ['Electric pop','rise','Verdana','#fa85dc','ball','#43283d'],
+ ['White label','word','Arial','#1d242b','','#ffffff'],
+ ['Signal red','plate','Open Sans','#ffffff','','#be334a'],
+ ['Moonrise','rise','PT Serif','#d5baff','star','#3d3057'],
+ ['Mint bounce','word','Trebuchet MS','#9df9dc','ball','#264157'],
+ ['Cabaret','plate','Georgia','#ffe6b1','note','#751a37'],
+ ['Afterglow','sweep','Georgia','#ffa77a','','#533930'],
+ ['Neon note','rise','Open Sans','#a5eeff','note','#303d68'],
+ ['Sunflower','word','PT Serif','#ffd550','ball','#594921']
+];
+const groupNames={sweep:'Sweep',plate:'Backing',rise:'Entrance',word:'Active word'};
+const defaults=Object.fromEntries(lookIds.map(id=>[id,$(id).value]));
+const examples=templateRows.map(([name,technique,font,highlight,marker,backing],i)=>({
+  name,values:{...defaults,technique,font,highlight,marker,backing,markerColour:highlight,
+  textColour:name==='White label'?'#d2deeb':'#ffffff',weight:font==='PT Serif'?'400':'700',
+  slant:['Golden hour','Cabaret','Afterglow'].includes(name)?'italic':'normal',
+  fontSize:technique==='plate'?'7':'6',stroke:name==='White label'?'.085':'.04',outlineColour:name==='White label'?'#ffffff':'#191513',shadow:i%3===1?'1':'0'}}));
+let selectedTemplate=0;
+const sample=estimatedCue(0,2,'Sing it again');
+const cards=[];
+function clearSelection(){selectedTemplate=-1;cards.forEach(c=>c.button.setAttribute('aria-pressed','false'));}
+function conditionalControls(){
+  for(const [id,visible] of [['backing',$('technique').value==='plate'],['iconScale',!!$('marker').value],['markerColour',!!$('marker').value],['tint',$('marker').value==='custom'],['outlineColour',$('stroke').value!=='0'],...['blur','shadowX','shadowY','shadowColour'].map(id=>[id,$('shadow').value==='1'])]) $(id).closest('label').hidden=!visible;
+}
+function applyTemplate(index){
+  clearSelection();selectedTemplate=index;
+  for(const [id,value] of Object.entries(examples[index].values))$(id).value=value;
+  $('lookName').value=examples[index].name;$('looks').value='';conditionalControls();
+  cards[index].button.setAttribute('aria-pressed','true');
+  if(!states.playing && !activeAt(states.cues,states.time) && states.cues.length)seek(states.cues[0].start+.15);
+  paint();
+}
+for(const [i,template] of examples.entries()){
+  const button=document.createElement('button'),canvas=document.createElement('canvas'),name=document.createElement('span');
+  canvas.width=340;canvas.height=126;canvas.setAttribute('aria-hidden','true');
+  button.className='template-card';button.setAttribute('aria-pressed',String(i===0));name.textContent=template.name;
+  button.append(canvas,name);button.onclick=()=>applyTemplate(i);$('gallery').append(button);cards.push({button,canvas});
+}
+
+for(const id of lookIds)$(id).addEventListener('input',()=>{clearSelection();conditionalControls();});
+$('looks').addEventListener('change',conditionalControls);
+
+const visible=new Set();
+const observer=new IntersectionObserver(entries=>entries.forEach(e=>e.isIntersecting?visible.add(e.target):visible.delete(e.target)));
+cards.forEach(c=>observer.observe(c.canvas));
+setInterval(()=>{
+  if(document.hidden||states.rendering)return;
+  const t=matchMedia('(prefers-reduced-motion: reduce)').matches?.85:(performance.now()/1000)%2;
+  cards.forEach(({canvas},i)=>{if(visible.has(canvas))draw(canvas,{...examples[i].values,fontSize:22,position:68},sample,t);});
+},100);
+$('demo').click();applyTemplate(0);
+$('exportMp4').onclick=async()=>{
+  if(!videoFile||states.rendering)return;
+  pause(); const config=styleOptions(),file=videoFile;
+  const filename=file.name.replace(/\.mp4$/i,'')+'-karaoke.mp4';
+  let stream;
+  const progress=$('progress');
+  states.rendering=true;states.cancel=false;setButtons();selectCue(null);paint();
+  try{
+    if(window.showSaveFilePicker){
+      try{const handle=await showSaveFilePicker({suggestedName:filename,types:[{description:'MP4 video',accept:{'video/mp4':['.mp4']}}]});stream=await handle.createWritable();}
+      catch(e){if(e.name!=='SecurityError')throw e;}
+    }
+    await readyFont(config);
+    const {burnVideo}=await import('./burn.js');
+    const layer=document.createElement('canvas');layer.width=config.width;layer.height=config.height;
+    progress.max=1;progress.value=0;progress.hidden=false;report('Preparing captioned MP4…');
+    const result=await burnVideo(file,config,t=>{draw(layer,config,activeAt(states.cues,t),t);return layer;},{
+      stream,onReady:c=>{conversion=c;if(states.cancel)throw new DOMException('Cancelled','AbortError');},
+      onProgress:f=>{progress.value=f;report('Encoding captioned MP4 · '+Math.round(f*100)+'%');}
+    });
+    if(stream){await stream.close();stream=null;}else download(result.blob,filename);
+    report('Exported captioned MP4 ('+(result.codec==='avc'?'H.264':'VP9')+').');
+  }catch(e){if(stream)await stream.abort().catch(()=>{});report(states.cancel||e.name==='AbortError'?'Export cancelled.':e.message,true);}
+  finally{conversion=null;states.rendering=false;progress.hidden=true;setButtons();paint();}
+};
+
+let galleryPage=0;
+function paginate() {
+  const gallery=$('gallery');
+  const available=examples.map((e,i)=>({e,i})).filter(({e})=>$('filter').value==='All templates'||groupNames[e.values.technique]===$('filter').value);
+  const columns=Math.min(6,Math.max(1,Math.floor((gallery.clientWidth+1)/165)));
+  const pages=Math.ceil(available.length/columns);
+  galleryPage=clamp(galleryPage,0,pages-1);
+  const first=galleryPage*columns, last=Math.min(first+columns,available.length);
+  const shown=new Set(available.slice(first,last).map(({i})=>i));
+  gallery.style.setProperty('--columns',columns);
+  cards.forEach(({button},i)=>button.hidden=!shown.has(i));
+  $('galleryRange').textContent=(first+1)+'–'+last+' of '+available.length;
+  $('prevTemplates').disabled=!galleryPage;
+  $('nextTemplates').disabled=galleryPage>=pages-1;
+}
+$('filter').onchange=()=>{galleryPage=0;paginate();};
+for(const [id,direction] of [['prevTemplates',-1],['nextTemplates',1]]) $(id).onclick=()=>{galleryPage+=direction;paginate();};
+new ResizeObserver(paginate).observe($('gallery'));paginate();
+
+function dataUrl(file){
+  return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(file);});
+}
+async function savePortable(kind) {
+  const project=kind==='project', ids=project?styleIds:lookIds;
+  const name=(project?states.name:$('lookName').value.trim())||'Karaoke';
+  const values=Object.fromEntries(ids.map(id=>[id,$(id).value]));
+  const font=fontFiles.get(values.font);
+  const data={format:'karaoke-'+kind,version:1,name,values,icon:values.marker==='custom'?iconData:'',font:font?await dataUrl(font):''};
+  if(project)Object.assign(data,{cues:states.cues,time:states.time,media:linkedMedia,techniqueName:$('lookName').value});
+  download(new Blob([JSON.stringify(data)],{type:'application/json'}),name+'.karaoke-'+kind+'.json');
+  report(project&&linkedMedia?'Project saved. Reattach '+linkedMedia+' when reopening.':'Saved '+kind+' file.');
+}
+function validCue(c){
+  return c && Number.isFinite(c.start)&&Number.isFinite(c.end)&&c.start>=0&&c.end>c.start&&Array.isArray(c.parts)&&c.parts.length&&c.parts.every(p=>p&&typeof p.text==='string'&&(p.from===null&&p.to===null||Number.isFinite(p.from)&&Number.isFinite(p.to)&&p.from>=0&&p.to>=p.from));
+}
+async function openPortable(file,kind){
+  const d=JSON.parse(await file.text()), project=kind==='project';
+  if(d?.format!=='karaoke-'+kind||d.version!==1||typeof d.name!=='string'||!d.values||project&&(!Array.isArray(d.cues)||!d.cues.every(validCue)))throw Error('Choose a valid Karaoke '+kind+' file.');
+  if(d.icon && !/^data:image\/(png|svg\+xml);base64,/i.test(d.icon))throw Error('Invalid embedded marker.');
+  if(d.font){
+    if(typeof d.values.font!=='string'||!/^data:[^,]*;base64,/i.test(d.font))throw Error('Invalid embedded font.');
+    const raw=Uint8Array.from(atob(d.font.split(',')[1]),c=>c.charCodeAt(0));
+    const face=await new FontFace(d.values.font,raw).load();document.fonts.add(face);
+    fontFiles.set(d.values.font,new Blob([raw],{type:'application/octet-stream'}));
+    if(![...$('font').options].some(o=>o.value===d.values.font))$('font').add(new Option(d.values.font,d.values.font));
+  }
+  if(d.icon)await setIcon(d.icon);
+  else if(d.values.marker==='custom'){iconImage=null;iconData='';tinted=null;}
+  pause();
+  for(const id of project?styleIds:lookIds){
+    const el=$(id),v=d.values[id];if(typeof v!=='string')continue;
+    if(el.tagName==='SELECT'&&![...el.options].some(o=>o.value===v))continue;
+    el.value=v;if(el.type==='number'&&!el.checkValidity())el.value=el.defaultValue;
+  }
+  if(project){
+    audio.removeAttribute('src');audio.load();audio.hidden=true;videoFile=null;
+    if(states.audioUrl)URL.revokeObjectURL(states.audioUrl);states.audioUrl=null;
+    linkedMedia=typeof d.media==='string'?d.media:'';
+    $('audioName').textContent=linkedMedia?'Reattach '+linkedMedia:'No media loaded';
+    loadCues(d.cues.sort((a,b)=>a.start-b.start),d.name);
+    seek(Number.isFinite(d.time)?d.time:0);
+  }
+  clearSelection();$('lookName').value=(project?d.techniqueName:d.name)||'';$('looks').value='';
+  conditionalControls();paint();setButtons();
+  report(project&&linkedMedia?'Project opened. Add the original media file: '+linkedMedia:'Opened '+kind+'.');
+}
+for(const [kind,suffix] of [['project','Project'],['template','Template']]){
+  $('save'+suffix).onclick=()=>savePortable(kind).catch(e=>report(e.message,true));
+  $('open'+suffix).onchange=async e=>{const file=e.target.files[0];e.target.value='';if(file)try{await openPortable(file,kind);}catch(error){report(error.message,true);}};
+}
