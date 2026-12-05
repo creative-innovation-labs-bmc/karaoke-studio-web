@@ -6,7 +6,9 @@ const audio = $('audio');
 const fontFiles=new Map();
 let linkedMedia='';
 let videoFile=null,iconImage=null,iconData='',tinted=null,tintKey='',conversion=null;
-const styleIds = ['size','fps','font','fontSize','position','textColour','highlight','stroke','weight','slant','technique','marker','markerColour','backing','outlineColour','shadow','shadowColour','blur','shadowX','shadowY','tint','iconScale'];
+const motionDefaults = {backingOpacity:'100',backingRadius:'14',backingPadX:'7',backingPadY:'0',wordScale:'145'};
+const backingIds = ['backing','backingOpacity','backingRadius','backingPadX','backingPadY'];
+const styleIds = ['size','fps','font','fontSize','position','textColour','highlight','stroke','weight','slant','technique','marker','markerColour','backing',...Object.keys(motionDefaults),'outlineColour','shadow','shadowColour','blur','shadowX','shadowY','tint','iconScale'];
 const states = {cues:[],name:'karaoke',time:0,selected:null,active:null,playing:false,rendering:false,cancel:false,audioUrl:null};
 let anchor = 0;
 let started = 0;
@@ -28,6 +30,31 @@ const activeAt = (cues,t) => {
   return null;
 };
 
+function groupWords(line) {
+  const words = [];
+  let word;
+  for (const part of line) {
+    for (const text of part.text.match(/\s+|\S+/g) || []) {
+      if (/^\s/.test(text)) {
+        if (word) word.space += text;
+        else words.push({text:'',space:text,from:null,to:null});
+        word = null;
+        continue;
+      }
+      if (!word) {
+        word = {text:'',space:'',from:null,to:null};
+        words.push(word);
+      }
+      word.text += text;
+      if (part.from !== null && part.to > part.from) {
+        word.from = Math.min(word.from ?? part.from,part.from);
+        word.to = Math.max(word.to ?? part.to,part.to);
+      }
+    }
+  }
+  return words;
+}
+
 function draw(canvas, style, cue, time) {
   const ctx = canvas.getContext('2d');
   const width = canvas.width;
@@ -35,24 +62,40 @@ function draw(canvas, style, cue, time) {
   ctx.clearRect(0,0,width,height);
   if (!cue) return {top:0,bottom:0};
 
-  const lines = [[]];
+  let lines = [[]];
   for(const part of cue.parts) {
     part.text.split('\n').forEach((text,i) => {
       if (i) lines.push([]);
       if (text) lines.at(-1).push({...part,text});
     });
   }
+  const scaling = style.technique === 'scale';
+  if (scaling) lines = lines.map(groupWords);
+  const amount = scaling ? clamp(Number(style.wordScale || motionDefaults.wordScale),100,200)/100-1 : 0;
+  const spans = part => ({
+    textWidth:ctx.measureText(part.text).width,
+    spaceWidth:part.space ? ctx.measureText(part.space).width : 0
+  });
   let fontSize = Math.min(width,height)*style.fontSize/100;
   const setFont = () => { ctx.font = style.slant+' '+style.weight+' '+fontSize+'px "'+style.font+'", sans-serif'; };
-  const measure = row => row.reduce((w,part) => w+ctx.measureText(part.text).width,0);
+  const measure = row => {
+    let width = 0, largestWord = 0;
+    for (const part of row) {
+      const {textWidth,spaceWidth} = spans(part);
+      width += textWidth + spaceWidth;
+      if (part.from !== null) largestWord = Math.max(largestWord,textWidth);
+    }
+    return width + largestWord*amount;
+  };
   setFont();
   const widest = Math.max(...lines.map(measure));
   if (widest > width*.9) {
     fontSize *= width*.9/widest;
     setFont();
   }
-  if (fontSize*lines.length*1.12 > height*.60) {
-    fontSize = height*.60/(lines.length*1.12);
+  const lineHeight = 1.12 + amount;
+  if (fontSize*lines.length*lineHeight > height*.60) {
+    fontSize = height*.60/(lines.length*lineHeight);
     setFont();
   }
   ctx.textBaseline = 'alphabetic';
@@ -60,23 +103,42 @@ function draw(canvas, style, cue, time) {
   ctx.lineWidth = fontSize * style.stroke || 1;
   ctx.strokeStyle = style.outlineColour;
   const relative = time-cue.start;
-  const gap = fontSize*1.12;
-  const baseline = clamp(height*style.position/100,fontSize+(lines.length-1)*gap,height-fontSize*.25);
+  const gap = fontSize*lineHeight;
+  const baseline = clamp(height*style.position/100,fontSize*(1+amount)+(lines.length-1)*gap,height-fontSize*.25*(1+amount));
+  const setting = (key,max) => {
+    const value = Number(style[key] ?? motionDefaults[key]);
+    return clamp(Number.isFinite(value) ? value : Number(motionDefaults[key]),0,max)/100;
+  };
   lines.forEach((line,i) => {
-    let x = (width-measure(line))/2;
     const y = baseline-(lines.length-1-i)*gap;
+    const activePart = line.find(part => part.from!==null && relative>=part.from && relative<part.to);
+    const duration = activePart ? activePart.to-activePart.from : 0;
+    const elapsed = activePart ? relative-activePart.from : 0;
+    const progress = duration ? elapsed/duration : 0;
+    const ramp = Math.min(.12,duration/2);
+    const phase = ramp ? clamp(Math.min(elapsed,duration-elapsed)/ramp,0,1) : 0;
+    const activeScale = 1+amount*phase*phase*(3-2*phase);
+    let rowWidth = 0;
     const placements = line.map(part => {
-      const w = ctx.measureText(part.text).width;
-      const position = {part,x,w};
-      x += w;
+      const {textWidth,spaceWidth} = spans(part);
+      const scale = part===activePart ? activeScale : 1;
+      const w = textWidth*scale+spaceWidth;
+      const position = {part,x:rowWidth,w,scale};
+      rowWidth += w;
       return position;
     });
-    const active = placements.find(({part}) => part.from!==null && relative>=part.from && relative<part.to);
-    const progress = active ? clamp((relative-active.part.from)/(active.part.to-active.part.from),0,1) : 0;
+    for (const pos of placements) pos.x += (width-rowWidth)/2;
+    const active = placements.find(pos=>pos.part===activePart);
     if (active && style.technique==='plate') {
       const h=fontSize, hop=Math.sin(Math.PI*progress)*h*.12;
+      const padX = h*setting('backingPadX',80), padY = h*setting('backingPadY',50);
+      ctx.save();
+      ctx.globalAlpha = setting('backingOpacity',100);
       ctx.fillStyle=style.backing;
-      ctx.beginPath(); ctx.roundRect(active.x-h*.07,y-h*.87-hop,ctx.measureText(active.part.text.trimEnd()).width+h*.14,h*1.12,h*.14); ctx.fill();
+      ctx.beginPath();
+      ctx.roundRect(active.x-padX,y-h*.87-hop-padY,ctx.measureText(active.part.text.trimEnd()).width+2*padX,h*1.12+2*padY,h*setting('backingRadius',100));
+      ctx.fill();
+      ctx.restore();
     }
     for(const pos of placements) {
       const {part,x,w}=pos;
@@ -84,6 +146,11 @@ function draw(canvas, style, cue, time) {
       const onset=relative-part.from;
       if(style.technique==='rise' && timed && onset<0) continue;
       ctx.save();
+      if (pos.scale !== 1) {
+        ctx.translate(x,y);
+        ctx.scale(pos.scale,pos.scale);
+        ctx.translate(-x,-y);
+      }
       if(style.technique==='rise' && timed) {
         const entrance=clamp(onset/Math.min(.18,Math.max(.02,(part.to-part.from)*.5)),0,1);
         ctx.translate(0,fontSize*.35*(1-entrance)**2); ctx.globalAlpha=entrance;
@@ -107,9 +174,9 @@ function draw(canvas, style, cue, time) {
     }
     if(active && style.marker) {
       const next=placements[placements.indexOf(active)+1];
-      const centre=p=>p.x+ctx.measureText(p.part.text.trimEnd()).width/2;
+      const centre=p=>p.x+ctx.measureText(p.part.text.trimEnd()).width*p.scale/2;
       const bx=centre(active)+(next ? centre(next)-centre(active) : 0)*progress;
-      const by=y-fontSize*(1.04+.44*Math.sin(Math.PI*progress));
+      const by=y-fontSize*(active.scale*1.04+.44*Math.sin(Math.PI*progress));
       ctx.save();ctx.fillStyle=style.markerColour;
       const scale=clamp(Number(style.iconScale)||100,25,300)/100;
       ctx.translate(bx,by);ctx.scale(scale,scale);ctx.translate(-bx,-by);
@@ -466,9 +533,9 @@ $('looks').onchange=async()=>{
   const look=readLooks().find(item=>item.name===$('looks').value);
   if(!look)return;
   const missing=![...$('font').options].some(o=>o.value===look.values.font);
-  for(const id of lookIds)if(look.values[id]!==undefined && !(missing && id==='font'))$(id).value=look.values[id];
+  for(const id of lookIds)if(!(missing && id==='font')){const value=look.values[id]??motionDefaults[id];if(value!==undefined)$(id).value=value;}
   if(look.icon) await setIcon(look.icon);
-  clearSelection(); $('lookName').value=look.name;paint();
+  clearSelection(); $('lookName').value=look.name;conditionalControls();paint();
   report(missing?'Load the custom font file for '+look.values.font+' to finish restoring this technique.':'Technique restored.');
 };
 refreshLooks();
@@ -498,6 +565,7 @@ $('iconFile').onchange=async event=>{
 
 const templateRows=[
  ['Studio lime','sweep','Open Sans','#c7f97c','','#34472e'],
+ ['Big Beat','scale','Open Sans','#ffca6f','','#45366a'],
  ['Golden hour','sweep','PT Serif','#ffd492','','#594132'],
  ['Bubblegum','plate','Verdana','#ffffff','ball','#b32476'],
  ['Film titles','rise','PT Serif','#ffe7c7','','#363638'],
@@ -514,19 +582,19 @@ const templateRows=[
  ['Neon note','rise','Open Sans','#a5eeff','note','#303d68'],
  ['Sunflower','word','PT Serif','#ffd550','ball','#594921']
 ];
-const groupNames={sweep:'Sweep',plate:'Backing',rise:'Entrance',word:'Active word'};
+const groupNames={sweep:'Sweep',plate:'Backing',rise:'Entrance',word:'Active word',scale:'Scaling'};
 const defaults=Object.fromEntries(lookIds.map(id=>[id,$(id).value]));
 const examples=templateRows.map(([name,technique,font,highlight,marker,backing],i)=>({
   name,values:{...defaults,technique,font,highlight,marker,backing,markerColour:highlight,
   textColour:name==='White label'?'#d2deeb':'#ffffff',weight:font==='PT Serif'?'400':'700',
   slant:['Golden hour','Cabaret','Afterglow'].includes(name)?'italic':'normal',
-  fontSize:technique==='plate'?'7':'6',stroke:name==='White label'?'.085':'.04',outlineColour:name==='White label'?'#ffffff':'#191513',shadow:i%3===1?'1':'0'}}));
+  fontSize:technique==='plate'?'7':'6',stroke:name==='White label'?'.085':'.04',outlineColour:name==='White label'?'#ffffff':'#191513',shadow:(i>1?i-1:i)%3===1?'1':'0'}}));
 let selectedTemplate=0;
 const sample=estimatedCue(0,2,'Sing it again');
 const cards=[];
 function clearSelection(){selectedTemplate=-1;cards.forEach(c=>c.button.setAttribute('aria-pressed','false'));}
 function conditionalControls(){
-  for(const [id,visible] of [['backing',$('technique').value==='plate'],['iconScale',!!$('marker').value],['markerColour',!!$('marker').value],['tint',$('marker').value==='custom'],['outlineColour',$('stroke').value!=='0'],...['blur','shadowX','shadowY','shadowColour'].map(id=>[id,$('shadow').value==='1'])]) $(id).closest('label').hidden=!visible;
+  for(const [id,visible] of [...backingIds.map(id=>[id,$('technique').value==='plate']),['wordScale',$('technique').value==='scale'],['iconScale',!!$('marker').value],['markerColour',!!$('marker').value],['tint',$('marker').value==='custom'],['outlineColour',$('stroke').value!=='0'],...['blur','shadowX','shadowY','shadowColour'].map(id=>[id,$('shadow').value==='1'])]) $(id).closest('label').hidden=!visible;
 }
 function applyTemplate(index){
   clearSelection();selectedTemplate=index;
@@ -636,7 +704,7 @@ async function openPortable(file,kind){
   else if(d.values.marker==='custom'){iconImage=null;iconData='';tinted=null;}
   pause();
   for(const id of project?styleIds:lookIds){
-    const el=$(id),v=d.values[id];if(typeof v!=='string')continue;
+    const el=$(id),v=d.values[id]??motionDefaults[id];if(typeof v!=='string')continue;
     if(el.tagName==='SELECT'&&![...el.options].some(o=>o.value===v))continue;
     el.value=v;if(el.type==='number'&&!el.checkValidity())el.value=el.defaultValue;
   }
