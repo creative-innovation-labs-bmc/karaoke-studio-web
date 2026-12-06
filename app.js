@@ -19,6 +19,8 @@ let anchor = 0;
 let started = 0;
 let tickId = 0;
 const lyricHistory=[];
+const lyricRedo=[];
+const lyricDraftFields=new Set();
 let cueButtons = new Map();
 const fullDuration = () => Math.max(Number.isFinite(audio.duration) ? audio.duration : 0,...states.cues.map(cue => cue.end),0);
 const clamp = (n,min,max) => Math.min(max,Math.max(min,n));
@@ -452,6 +454,7 @@ function setButtons() {
   for (const id of ['exportAss','exportSrt','exportPng','exportMov']) $(id).disabled = !have || states.rendering;
   $('exportMp4').disabled=!have || !videoFile || !audio.videoWidth || states.rendering;
   $('arrange').disabled=!have || states.rendering;
+  $('redoLyrics').disabled=!lyricRedo.length || states.rendering;
   $('undoLyrics').disabled=!lyricHistory.length || states.rendering;
   $('quickFormat').inert=states.rendering;
   $('customForm').inert=states.rendering;
@@ -502,8 +505,12 @@ function play() {
   tickId = requestAnimationFrame(tick);
 }
 function selectCue(cue) {
+  lyricDraftFields.clear();
   states.selected = cue;
   $('editor').hidden = !cue;
+  const index=states.cues.indexOf(cue);
+  $('mergePrev').disabled=index<=0;
+  $('mergeNext').disabled=index<0 || index===states.cues.length-1;
   for (const [entry,button] of cueButtons) button.setAttribute('aria-pressed',String(entry===cue));
   if (!cue) return;
   $('cueText').value = cueText(cue);
@@ -544,6 +551,7 @@ function loadCues(cues,name,skipped=0) {
   pause();
   states.selected = null;
   lyricHistory.length=0;
+  lyricRedo.length=0;
   states.cues = cues;
   states.name = name.replace(/\.(ass|ssa|srt)$/i,'');
   $('lyricName').textContent = name;
@@ -653,16 +661,39 @@ $('play').addEventListener('click',play);
 $('scrub').addEventListener('input',event => seek(Number(event.target.value)));
 for (const id of styleIds) $(id).addEventListener('input',paint);
 $('cancelEdit').addEventListener('click',() => selectCue(null));
+function lyricSnapshot(){
+  return {cues:states.cues,selected:states.selected,time:states.time};
+}
 function rememberLyrics(){
-  lyricHistory.push({cues:states.cues,selected:states.selected,time:states.time});
+  lyricRedo.length=0;
+  lyricHistory.push(lyricSnapshot());
   if(lyricHistory.length>30) lyricHistory.shift();
 }
-$('undoLyrics').onclick=()=>{
-  const previous=lyricHistory.pop();
-  if(!previous) return;
-  pause(); Object.assign(states,{cues:previous.cues,selected:previous.selected});
-  updateCues(); seek(previous.time); report('Lyric change undone.');
-};
+function restoreLyrics(redo){
+  const source=redo?lyricRedo:lyricHistory;
+  if(states.rendering || !source.length)return;
+  const target=source.pop();
+  (redo?lyricHistory:lyricRedo).push(lyricSnapshot());
+  pause();
+  states.cues=target.cues;
+  states.selected=target.selected;
+  updateCues();seek(target.time);
+  report(redo?'Lyric change restored.':'Lyric change undone.');
+}
+$('undoLyrics').onclick=()=>restoreLyrics(false);
+$('redoLyrics').onclick=()=>restoreLyrics(true);
+$('editor').addEventListener('input',event=>lyricDraftFields.add(event.target));
+document.addEventListener('keydown',event=>{
+  if(event.defaultPrevented || event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey))return;
+  const key=event.key.toLowerCase();
+  const redo=(key==='z' && event.shiftKey) || (key==='y' && event.ctrlKey && !event.shiftKey);
+  if(key!=='z' && !redo)return;
+  const field=event.target;
+  if(field.isContentEditable || lyricDraftFields.has(field))return;
+  if(field.matches?.('textarea,input:not([type=range]):not([type=checkbox])') && !$('editor').contains(field))return;
+  if(states.rendering || !(redo?lyricRedo:lyricHistory).length)return;
+  event.preventDefault();restoreLyrics(redo);
+});
 function editedCue(cue){
   const text=$('cueText').value.trim();
   const originalStart=Number(cue.start.toFixed(3)),originalEnd=Number(cue.end.toFixed(3));
@@ -707,6 +738,33 @@ $('splitCue').onclick=()=>{
   if(index<=0){report('Place the cursor before a word after the first word.',true);return;}
   applyLyrics(cue=>cue===states.selected?layoutCue(editedCue(cue),words.length,1,wordMeasure(),index):[cue],'Cue split into two screens.');
 };
+function joinCues(first,second){
+  const start=Math.min(first.start,second.start);
+  const parts=[];
+  for(const cue of [first,second]){
+    const offset=cue.start-start;
+    for(const part of cue.parts){
+      parts.push(part.from===null?{...part}:{...part,from:offset+part.from,to:offset+part.to});
+    }
+    if(cue===first && parts.length && !/\s$/.test(parts.at(-1).text) && !/^\s/.test(second.parts[0]?.text||'')){
+      parts.at(-1).text+=' ';
+    }
+  }
+  return {...first,start,end:Math.max(first.end,second.end),estimated:Boolean(first.estimated||second.estimated),parts};
+}
+function mergeNeighbour(direction){
+  const selected=states.selected,index=states.cues.indexOf(selected);
+  const neighbour=states.cues[index+direction];
+  if(states.rendering || index<0 || !neighbour || !$('editor').reportValidity())return;
+  applyLyrics(cue=>{
+    if(cue===neighbour)return [];
+    if(cue!==selected)return [cue];
+    const edited=editedCue(selected);
+    return [direction<0?joinCues(neighbour,edited):joinCues(edited,neighbour)];
+  },'Cues merged. Word timings preserved.');
+}
+$('mergePrev').onclick=()=>mergeNeighbour(-1);
+$('mergeNext').onclick=()=>mergeNeighbour(1);
 $('exportAss').addEventListener('click',() => {
   download(new Blob([exportAss(states.cues,styleOptions())],{type:'text/plain'}),states.name+'.ass');
   report('ASS exported with karaoke timings.');
