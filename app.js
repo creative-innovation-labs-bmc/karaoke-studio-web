@@ -9,7 +9,7 @@ let linkedMedia='';
 let videoFile=null,iconImage=null,iconData='',tinted=null,tintKey='',conversion=null;
 const motionDefaults = {backingOpacity:'100',backingRadius:'14',backingPadX:'7',backingPadY:'0',wordScale:'145'};
 const backingIds = ['backing','backingOpacity','backingRadius','backingPadX','backingPadY'];
-const styleIds = ['size','fps','font','fontSize','position','textColour','highlight','stroke','weight','slant','technique','marker','markerColour','backing',...Object.keys(motionDefaults),'outlineColour','shadow','shadowColour','blur','shadowX','shadowY','tint','iconScale'];
+const styleIds = ['size','fps','font','fontSize','boxWidth','boxX','boxY','position','textColour','highlight','stroke','weight','slant','technique','marker','markerColour','backing',...Object.keys(motionDefaults),'outlineColour','shadow','shadowColour','blur','shadowX','shadowY','tint','iconScale'];
 const states = {cues:[],name:'karaoke',time:0,selected:null,active:null,playing:false,rendering:false,cancel:false,audioUrl:null};
 let anchor = 0;
 let started = 0;
@@ -76,10 +76,17 @@ for(const [quick,main] of [[quickSize,sizeSelect],[quickFps,$('fps')]]) {
   main.addEventListener('input',syncFormat);
 }
 syncFormat();
+function placement(width,height){
+  const mode=$('position').value, portrait=height>width*1.4;
+  const w=clamp(Number($('boxWidth').value)||72,15,100);
+  const x=mode==='manual'?Number($('boxX').value):portrait?46:50;
+  const y=mode==='manual'?Number($('boxY').value):mode==='auto'?(portrait?46:height>=width?55:77):Number(mode);
+  return {x:clamp(x,w/2,100-w/2),y:clamp(y,0,100),w};
+}
 function styleOptions() {
   const [width,height] = $('size').value.split('x').map(Number);
   return {...Object.fromEntries(styleIds.map(id=>[id,$(id).value])),width,height,fps:Number($('fps').value),font:$('font').value,weight:$('weight').value,slant:$('slant').value,
-    fontSize:clamp(Number($('fontSize').value)||6,2,16),position:Number($('position').value),
+    fontSize:clamp(Number($('fontSize').value)||6,2,16),autoPlacement:$('position').value==='auto',position:placement(width,height).y,boxX:placement(width,height).x,boxWidth:placement(width,height).w,
     textColour:$('textColour').value,highlight:$('highlight').value,stroke:Number($('stroke').value)};
 }
 const activeAt = (cues,t) => {
@@ -115,7 +122,7 @@ function groupWords(line) {
   return words;
 }
 
-function draw(canvas, style, cue, time) {
+function draw(canvas, style, cue, time, thumbnail=false) {
   const ctx = canvas.getContext('2d');
   const width = canvas.width;
   const height = canvas.height;
@@ -148,15 +155,47 @@ function draw(canvas, style, cue, time) {
     return width + largestWord*amount;
   };
   setFont();
-  const widest = Math.max(...lines.map(measure));
-  if (widest > width*.9) {
-    fontSize *= width*.9/widest;
-    setFont();
+  const boxWidth=width*(Number(style.boxWidth)||90)/100;
+  const paragraphs=lines;
+  function wrap(){
+    if(thumbnail) return paragraphs;
+    return paragraphs.flatMap(line=>{
+      const rows=[],words=[];
+      let word=[];
+      for(const part of line){
+        for(const token of part.text.match(/\S+\s*|\s+/g)||[]){
+          word.push({...part,text:token});
+          if(/\s$/.test(token)||part.space){words.push(word);word=[];}
+        }
+      }
+      if(word.length) words.push(word);
+      let row=[];
+      for(const unit of words){
+        if(row.length && measure(row.concat(unit))>boxWidth){rows.push(row);row=[];}
+        row.push(...unit);
+      }
+      rows.push(row);
+      return rows;
+    });
   }
-  const lineHeight = 1.12 + amount;
-  if (fontSize*lines.length*lineHeight > height*.60) {
-    fontSize = height*.60/(lines.length*lineHeight);
+  const lineHeight = 1.12+amount;
+  const verticalBudget=height*(style.autoPlacement && height>width*1.4 ? .35 : .60);
+  function fits(){
     setFont();
+    lines=wrap();
+    const units=lines.length*lineHeight+(style.marker?1.4:.3);
+    return lines.every(row=>measure(row)<=boxWidth+.01) && fontSize*units<=verticalBudget;
+  }
+  if(!fits()){
+    let low=0,high=fontSize;
+    for(let step=0;step<9;step++){
+      fontSize=(low+high)/2;
+      if(fits()) low=fontSize;
+      else high=fontSize;
+    }
+    fontSize=Math.max(.01,low);
+    setFont();
+    lines=wrap();
   }
   ctx.textBaseline = 'alphabetic';
   ctx.lineJoin = 'round';
@@ -164,7 +203,11 @@ function draw(canvas, style, cue, time) {
   ctx.strokeStyle = style.outlineColour;
   const relative = time-cue.start;
   const gap = fontSize*lineHeight;
-  const baseline = clamp(height*style.position/100,fontSize*(1+amount)+(lines.length-1)*gap,height-fontSize*.25*(1+amount));
+  const headroom=fontSize*(style.marker?1.6+amount+.26*(Number(style.iconScale)||100)/100:1+amount);
+  const blockTop=headroom+(lines.length-1)*gap;
+  const bottom=fontSize*.4*(1+amount);
+  const baseline=clamp(height*style.position/100+(blockTop-bottom)/2,blockTop,height-bottom);
+  const centreX=width*(Number(style.boxX)||50)/100;
   const setting = (key,max) => {
     const value = Number(style[key] ?? motionDefaults[key]);
     return clamp(Number.isFinite(value) ? value : Number(motionDefaults[key]),0,max)/100;
@@ -187,7 +230,7 @@ function draw(canvas, style, cue, time) {
       rowWidth += w;
       return position;
     });
-    for (const pos of placements) pos.x += (width-rowWidth)/2;
+    for (const pos of placements) pos.x += centreX-rowWidth/2;
     const active = placements.find(pos=>pos.part===activePart);
     if (active && style.technique==='plate') {
       const h=fontSize, hop=Math.sin(Math.PI*progress)*h*.12;
@@ -247,13 +290,66 @@ function draw(canvas, style, cue, time) {
       ctx.restore();
     }
   });
-  return {top:Math.max(0,Math.floor(baseline-(lines.length-1)*gap-fontSize*3.1)),bottom:Math.min(height,Math.ceil(baseline+fontSize*2.6))};
+  return {boxTop:baseline-blockTop,boxBottom:baseline+bottom,top:Math.max(0,Math.floor(baseline-(lines.length-1)*gap-fontSize*3.1)),bottom:Math.min(height,Math.ceil(baseline+fontSize*2.6))};
 }
 
 function report(message,error=false) {
   $('status').textContent = message;
   $('status').classList.toggle('error',error);
 }
+const palettes={
+  'Electric lime':['#89c925','#34472e','#ffffff','#101810','#89c925','#182014'],
+  Sunset:['#ffad70','#933f65','#fff7ee','#381728','#ffd682','#30152b'],
+  Arctic:['#78e5ff','#284b80','#f1faff','#081629','#a8f2ff','#132c44'],
+  Monochrome:['#ffffff','#434343','#cecece','#000000','#ffffff','#171717']
+};
+const colourIds=['highlight','backing','textColour','shadowColour','markerColour','outlineColour'];
+$('palette').onchange=()=>{
+  const values=palettes[$('palette').value];
+  if(values){colourIds.forEach((id,i)=>$(id).value=values[i]);clearSelection();paint();}
+};
+function paintGuides(config,bounds){
+  if($('position').value!=='manual'){
+    $('boxX').value=config.boxX;
+    $('boxY').value=config.position;
+  }
+  const box=$('dragBox'),h=preview.height;
+  const top=bounds.boxTop??h*(config.position/100-.04);
+  const bottom=bounds.boxBottom??top+h*.08;
+  Object.assign(box.style,{left:(config.boxX-config.boxWidth/2)+'%',width:config.boxWidth+'%',top:100*top/h+'%',height:100*(bottom-top)/h+'%'});
+  box.hidden=!$('editBox').checked;
+  $('thirdLines').hidden=!$('thirds').checked;
+  $('midLines').hidden=!$('centreGuide').checked;
+  const platform=$('platform').value;
+  $('safeArea').hidden=!platform;
+  $('safeArea').dataset.note=platform==='LinkedIn feed'?'Feed controls · approximate':platform+' · approximate';
+
+  $('safeArea').style.inset=({'Instagram Reels':'14% 6% 35%','YouTube Shorts':'15% 18% 35% 4.5%','LinkedIn feed':'10% 10% 20%'})[platform]||'0';
+}
+$('placeBox').onclick=()=>{
+  $('editBox').checked=true;
+  $('editBox').closest('details').open=true;
+  preview.scrollIntoView({block:'center'});
+  paint();
+};
+for(const id of ['editBox','thirds','centreGuide','platform']) $(id).oninput=paint;
+for(const id of ['boxX','boxY']) $(id).oninput=()=>{$('position').value='manual';paint();};
+$('dragBox').onpointerdown=event=>{
+  if(states.rendering)return;
+  const box=$('dragBox'),rect=preview.getBoundingClientRect(),initial=styleOptions();
+  const resize=event.target===$('resizeBox');
+  box.setPointerCapture(event.pointerId);
+  box.onpointermove=e=>{
+    const dx=100*(e.clientX-event.clientX)/rect.width,dy=100*(e.clientY-event.clientY)/rect.height;
+    $('position').value='manual';
+    const w=resize?clamp(initial.boxWidth+2*dx,15,100):initial.boxWidth;
+    $('boxWidth').value=Math.round(w);
+    $('boxX').value=Math.round(clamp(initial.boxX+(resize?0:dx),w/2,100-w/2));
+    $('boxY').value=Math.round(clamp(initial.position+(resize?0:dy),0,100));
+    clearSelection();paint();
+  };
+  box.onlostpointercapture=()=>box.onpointermove=null;
+};
 function paint() {
   const config = styleOptions();
   if (preview.width !== Math.max(1,Math.round(config.width/2)) || preview.height !== Math.max(1,Math.round(config.height/2))) {
@@ -261,7 +357,8 @@ function paint() {
     preview.height = Math.max(1,Math.round(config.height/2));
   }
   const cue = activeAt(states.cues,states.time);
-  draw(preview,config,cue,states.time);
+  const bounds=draw(preview,config,cue,states.time);
+  paintGuides(config,bounds);
   if (cue !== states.active) {
     cueButtons.get(states.active)?.classList.remove('active');
     cueButtons.get(cue)?.classList.add('active');
@@ -284,6 +381,7 @@ function setButtons() {
   $('quickFormat').inert=states.rendering;
   $('customForm').inert=states.rendering;
   $('formatLabel').disabled=states.rendering;
+  $('palette').disabled=states.rendering;
   $('gallery').inert=states.rendering;
   for(const id of ['saveProject','openProject','saveTemplate','openTemplate']) $(id).disabled=states.rendering;
   $('iconFile').disabled=states.rendering;
@@ -668,6 +766,7 @@ $('iconFile').onchange=async event=>{
 };
 
 const templateRows=[
+ ['Electric lime','rise','Open Sans','#89c925','ball','#34472e'],
  ['Studio lime','sweep','Open Sans','#c7f97c','','#34472e'],
  ['Big Beat','scale','Open Sans','#ffca6f','','#45366a'],
  ['Golden hour','sweep','PT Serif','#ffd492','','#594132'],
@@ -686,6 +785,8 @@ const templateRows=[
  ['Neon note','rise','Open Sans','#a5eeff','note','#303d68'],
  ['Sunflower','word','PT Serif','#ffd550','ball','#594921']
 ];
+const firstNames=['Electric lime','Big Beat','Film titles'];
+templateRows.sort((a,b)=>(firstNames.includes(a[0])?firstNames.indexOf(a[0]):3)-(firstNames.includes(b[0])?firstNames.indexOf(b[0]):3));
 const groupNames={sweep:'Sweep',plate:'Backing',rise:'Entrance',word:'Active word',scale:'Scaling'};
 const defaults=Object.fromEntries(lookIds.map(id=>[id,$(id).value]));
 const examples=templateRows.map(([name,technique,font,highlight,marker,backing],i)=>({
@@ -698,7 +799,9 @@ const sample=estimatedCue(0,2,'Sing it again');
 const cards=[];
 function clearSelection(){selectedTemplate=-1;cards.forEach(c=>c.button.setAttribute('aria-pressed','false'));}
 function conditionalControls(){
-  for(const [id,visible] of [...backingIds.map(id=>[id,$('technique').value==='plate']),['wordScale',$('technique').value==='scale'],['iconScale',!!$('marker').value],['markerColour',!!$('marker').value],['tint',$('marker').value==='custom'],['outlineColour',$('stroke').value!=='0'],...['blur','shadowX','shadowY','shadowColour'].map(id=>[id,$('shadow').value==='1'])]) $(id).closest('label').hidden=!visible;
+  $('palette').value=Object.keys(palettes).find(name=>colourIds.every((id,i)=>$(id).value===palettes[name][i]))||'';
+
+  for(const [id,visible] of [...backingIds.filter(id=>id!=='backing').map(id=>[id,$('technique').value==='plate']),['wordScale',$('technique').value==='scale'],['iconScale',!!$('marker').value],['tint',$('marker').value==='custom'],...['blur','shadowX','shadowY'].map(id=>[id,$('shadow').value==='1'])]) $(id).closest('label').hidden=!visible;
 }
 function applyTemplate(index){
   clearSelection();selectedTemplate=index;
@@ -724,7 +827,7 @@ cards.forEach(c=>observer.observe(c.canvas));
 setInterval(()=>{
   if(document.hidden||states.rendering)return;
   const t=matchMedia('(prefers-reduced-motion: reduce)').matches?.85:(performance.now()/1000)%2;
-  cards.forEach(({canvas},i)=>{if(visible.has(canvas))draw(canvas,{...examples[i].values,fontSize:22,position:68},sample,t);});
+  cards.forEach(({canvas},i)=>{if(visible.has(canvas))draw(canvas,{...examples[i].values,fontSize:22,position:68},sample,t,true);});
 },100);
 $('demo').click();applyTemplate(0);
 $('exportMp4').onclick=async()=>{
