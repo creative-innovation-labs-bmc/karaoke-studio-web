@@ -1,3 +1,4 @@
+import {editText,layoutCue} from './layout.js';
 import {Movie,encodeFrame} from './movie.js';
 import {cueText,estimatedCue,importLyrics,stamp,exportSrt,exportAss,ZipWriter} from './karaoke.js';
 const $ = id => document.getElementById(id);
@@ -13,6 +14,7 @@ const states = {cues:[],name:'karaoke',time:0,selected:null,active:null,playing:
 let anchor = 0;
 let started = 0;
 let tickId = 0;
+const lyricHistory=[];
 let cueButtons = new Map();
 const fullDuration = () => Math.max(Number.isFinite(audio.duration) ? audio.duration : 0,...states.cues.map(cue => cue.end),0);
 const clamp = (n,min,max) => Math.min(max,Math.max(min,n));
@@ -219,6 +221,8 @@ function setButtons() {
   $('play').disabled = !fullDuration() || states.rendering;
   for (const id of ['exportAss','exportSrt','exportPng','exportMov']) $(id).disabled = !have || states.rendering;
   $('exportMp4').disabled=!have || !videoFile || !audio.videoWidth || states.rendering;
+  $('arrange').disabled=!have || states.rendering;
+  $('undoLyrics').disabled=!lyricHistory.length || states.rendering;
   $('gallery').inert=states.rendering;
   for(const id of ['saveProject','openProject','saveTemplate','openTemplate']) $(id).disabled=states.rendering;
   $('iconFile').disabled=states.rendering;
@@ -305,6 +309,7 @@ function updateCues() {
 function loadCues(cues,name,skipped=0) {
   pause();
   states.selected = null;
+  lyricHistory.length=0;
   states.cues = cues;
   states.name = name.replace(/\.(ass|ssa|srt)$/i,'');
   $('lyricName').textContent = name;
@@ -414,22 +419,60 @@ $('play').addEventListener('click',play);
 $('scrub').addEventListener('input',event => seek(Number(event.target.value)));
 for (const id of styleIds) $(id).addEventListener('input',paint);
 $('cancelEdit').addEventListener('click',() => selectCue(null));
-$('editor').addEventListener('submit',event => {
+function rememberLyrics(){
+  lyricHistory.push({cues:states.cues,selected:states.selected,time:states.time});
+  if(lyricHistory.length>30) lyricHistory.shift();
+}
+$('undoLyrics').onclick=()=>{
+  const previous=lyricHistory.pop();
+  if(!previous) return;
+  pause(); Object.assign(states,{cues:previous.cues,selected:previous.selected});
+  updateCues(); seek(previous.time); report('Lyric change undone.');
+};
+function editedCue(cue){
+  const text=$('cueText').value.trim();
+  const originalStart=Number(cue.start.toFixed(3)),originalEnd=Number(cue.end.toFixed(3));
+  const start=+$('cueStart').value===originalStart?cue.start:+$('cueStart').value;
+  const end=+$('cueEnd').value===originalEnd?cue.end:+$('cueEnd').value;
+  if(start<0 || end<=start || !text) throw Error('Enter lyrics and an end time after the start.');
+  const changed=text===cueText(cue)?cue:editText(cue,text);
+  const ratio=(end-start)/(cue.end-cue.start);
+  return {...changed,start,end,parts:changed.parts.map(p=>p.from===null?p:{...p,from:p.from*ratio,to:p.to*ratio})};
+}
+function wordMeasure(){
+  const ctx=document.createElement('canvas').getContext('2d');
+  ctx.font=$('slant').value+' '+$('weight').value+' 100px "'+$('font').value+'"';
+  return text=>ctx.measureText(text).width;
+}
+function applyLyrics(transform,message){
+  if(states.rendering) return;
+  try{
+    const changes=states.cues.map(transform);
+    const selected=changes[states.cues.indexOf(states.selected)]?.[0]??null;
+    rememberLyrics(); pause();
+    states.cues=changes.flat().sort((a,b)=>a.start-b.start);
+    states.selected=selected;
+    updateCues(); report(message);
+  }catch(error){report(error.message,true);}
+}
+$('arrange').onclick=()=>{
+  if(!$('wordLimit').reportValidity() || !+$('wordLimit').value) return;
+  const one=$('layoutScope').value==='one';
+  if(one && !states.selected){report('Select a lyric cue first.',true);return;}
+  const width=wordMeasure();
+  applyLyrics(cue=>one && cue!==states.selected?[cue]:layoutCue(cue===states.selected?editedCue(cue):cue,+$('wordLimit').value,+$('lineLimit').value,width),'Lyric screens arranged.');
+};
+$('editor').addEventListener('submit',event=>{
   event.preventDefault();
-  const cue = states.selected;
-  if (!cue || states.rendering) return;
-  const start = Number($('cueStart').value), end = Number($('cueEnd').value);
-  const text = $('cueText').value.trim();
-  if (start<0 || end<=start || !text) { report('Enter lyrics and an end time after the cue start.',true); return; }
-  const ratio = (end-start)/(cue.end-cue.start);
-  const updated = text!==cueText(cue) ? estimatedCue(start,end,text) : {...cue,start,end,
-    parts:cue.parts.map(part => part.from===null ? part : {...part,from:part.from*ratio,to:part.to*ratio})};
-  states.cues = states.cues.map(entry => entry===cue ? updated : entry).sort((a,b) => a.start-b.start || a.end-b.end);
-  states.selected = updated;
-  updateCues();
-  seek(start);
-  report(updated.estimated ? 'Cue saved with estimated word timings.' : 'Cue saved.');
+  applyLyrics(cue=>[cue===states.selected?editedCue(cue):cue],'Lyric edit saved.');
 });
+$('splitCue').onclick=()=>{
+  const input=$('cueText'),cursor=input.selectionStart;
+  const words=[...input.value.matchAll(/\S+/gu)];
+  const index=words.findIndex(match=>match.index>=cursor);
+  if(index<=0){report('Place the cursor before a word after the first word.',true);return;}
+  applyLyrics(cue=>cue===states.selected?layoutCue(editedCue(cue),words.length,1,wordMeasure(),index):[cue],'Cue split into two screens.');
+};
 $('exportAss').addEventListener('click',() => {
   download(new Blob([exportAss(states.cues,styleOptions())],{type:'text/plain'}),states.name+'.ass');
   report('ASS exported with karaoke timings.');

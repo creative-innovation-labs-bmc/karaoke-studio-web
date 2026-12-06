@@ -35,12 +35,18 @@
 <div>
 <section class="panel" aria-labelledby="cuesLabel">
 <div class="bar"><h2 id="cuesLabel">Lyric cues</h2><span id="count" class="micro"></span></div>
+<details id="layoutPanel"><summary>Arrange lyric screens</summary><div class="body controls">
+<label>Maximum words per screen<input id="wordLimit" type="number" min="1" max="200" value="4"></label>
+<label>Lines per screen<select id="lineLimit"><option value="1">One</option><option value="2">Up to two</option><option value="3">Up to three</option></select></label>
+<label>Apply to<select id="layoutScope"><option value="all">Whole song</option><option value="one">Selected cue</option></select></label>
+<button id="arrange">Arrange lyrics</button><button id="undoLyrics" disabled>Undo lyric change</button></div></details>
+<p class="body micro">Select a cue to edit spelling or split it at a word.</p>
 <div id="cues" class="cue-list"></div>
 <form id="editor" class="editor" hidden>
 <label>Lyric text<textarea id="cueText" required></textarea></label>
 <div class="row"><label>Start (seconds)<input id="cueStart" type="number" min="0" step=".001" required></label><label>End (seconds)<input id="cueEnd" type="number" min=".01" step=".001" required></label></div>
-<div class="buttons"><button type="submit">Apply cue edit</button><button type="button" id="cancelEdit">Close</button></div>
-<p class="micro">Changing the lyrics estimates new word timings for this cue.</p>
+<div class="buttons"><button type="submit">Apply cue edit</button><button type="button" id="splitCue">Split at cursor</button><button type="button" id="cancelEdit">Close</button></div>
+<p class="micro">Press Enter for a line break on the same screen. To start a new screen, place the cursor before a word and choose Split at cursor.</p>
 </form>
 </section>
 <section class="panel exports" aria-labelledby="exportLabel">
@@ -51,5 +57,5 @@
 </div>
 </div>
 </main>
-<script type="module" src="./app.js?v=word-scale"></script>
+<script type="module" src="./app.js?v=lyric-layout"></script>
 </html>
