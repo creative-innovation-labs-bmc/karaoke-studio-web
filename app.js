@@ -7,7 +7,11 @@ const audio = $('audio');
 const fontFiles=new Map();
 let linkedMedia='';
 let videoFile=null,iconImage=null,iconData='',tinted=null,tintKey='',conversion=null;
-const motionDefaults = {backingOpacity:'100',backingRadius:'14',backingPadX:'7',backingPadY:'0',wordScale:'145'};
+const motionDefaults = {
+  riseX:'0',riseY:'35',exitMode:'cut',exitScope:'cue',exitMs:'240',
+  outlineAlpha:'100',shadowAlpha:'100',spread:'0',markerStroke:'0',markerStrokeAlpha:'100',
+  markerShadow:'0',markerBlur:'12',markerDX:'5',markerDY:'10',markerShadowAlpha:'65',
+  markerOutlineColour:'#191513',markerShadowColour:'#000000',backingOpacity:'100',backingRadius:'14',backingPadX:'7',backingPadY:'0',wordScale:'145'};
 const backingIds = ['backing','backingOpacity','backingRadius','backingPadX','backingPadY'];
 const styleIds = ['size','fps','font','fontSize','boxWidth','boxX','boxY','position','textColour','highlight','stroke','weight','slant','technique','marker','markerColour','backing',...Object.keys(motionDefaults),'outlineColour','shadow','shadowColour','blur','shadowX','shadowY','tint','iconScale'];
 const states = {cues:[],name:'karaoke',time:0,selected:null,active:null,playing:false,rendering:false,cancel:false,audioUrl:null};
@@ -122,6 +126,60 @@ function groupWords(line) {
   return words;
 }
 
+const glyphCache=new Map();
+function shadowGlyph(ctx,text,size,style){
+  const spread=size*clamp(+style.spread,0,50)/100;
+  const blur=size*clamp(+style.blur,0,50)/100;
+  const key=JSON.stringify([ctx.font,text,spread,blur,style.shadowColour]);
+  if(glyphCache.has(key))return glyphCache.get(key);
+  const m=ctx.measureText(text),pad=Math.ceil(spread+blur*3+2);
+  const x=pad+Math.ceil(m.actualBoundingBoxLeft), y=pad+Math.ceil(m.actualBoundingBoxAscent);
+  const image=document.createElement('canvas');
+  image.width=Math.max(1,x+Math.ceil(m.actualBoundingBoxRight)+pad);
+  image.height=Math.max(1,y+Math.ceil(m.actualBoundingBoxDescent)+pad);
+  const g=image.getContext('2d');
+  g.font=ctx.font;g.fillStyle=g.strokeStyle=style.shadowColour;g.lineJoin='round';
+  if(spread){g.lineWidth=spread*2;g.strokeText(text,x,y);}
+  g.fillText(text,x,y);
+  if(blur){const copy=document.createElement('canvas');copy.width=image.width;copy.height=image.height;
+    copy.getContext('2d').drawImage(image,0,0);g.clearRect(0,0,image.width,image.height);
+    g.filter='blur('+blur+'px)';g.drawImage(copy,0,0);}
+  const result={image,x,y};
+  if(glyphCache.size>=128)glyphCache.delete(glyphCache.keys().next().value);
+  glyphCache.set(key,result);
+  return result;
+}
+let markerCache;
+function markerSprite(style){
+  const key=[style.marker,style.tint,style.markerColour,style.markerStroke,style.markerStrokeAlpha,style.markerOutlineColour].join('|');
+  if(markerCache?.key===key && markerCache.source===iconImage)return markerCache.image;
+  const face=document.createElement('canvas');face.width=face.height=192;
+  const f=face.getContext('2d');f.fillStyle=style.markerColour;
+  const diameter=96;
+  if(style.marker==='custom'){
+    if(iconImage){const image=markerImage(style),ratio=diameter/Math.max(image.width,image.height);
+      f.drawImage(image,96-image.width*ratio/2,96-image.height*ratio/2,image.width*ratio,image.height*ratio);}
+  }else if(style.marker==='ball'){f.beginPath();f.arc(96,96,48,0,2*Math.PI);f.fill();}
+  else {f.textAlign='center';f.textBaseline='middle';f.font='bold 96px sans-serif';f.fillText(style.marker==='star'?'★':'♪',96,96);}
+  const image=document.createElement('canvas');image.width=image.height=192;
+  const g=image.getContext('2d'),r=diameter*clamp(+style.markerStroke,0,30)/100;
+  if(r && +style.markerStrokeAlpha){
+    for(let i=0;i<32;i++){const a=i*Math.PI/16;g.drawImage(face,r*Math.cos(a),r*Math.sin(a));}
+    g.globalCompositeOperation='source-in';g.globalAlpha=clamp(+style.markerStrokeAlpha,0,100)/100;
+    g.fillStyle=style.markerOutlineColour;g.fillRect(0,0,192,192);
+    g.globalCompositeOperation='source-over';g.globalAlpha=1;
+  }
+  g.drawImage(face,0,0);markerCache={key,source:iconImage,image};return image;
+}
+function applyExit(ctx,style,time,end,duration,x,y,size){
+  if(!style.exitMode || style.exitMode==='cut')return;
+  const span=Math.min(clamp(+style.exitMs,20,2000)/1000,Math.max(.001,duration/2));
+  const t=clamp(1-(end-time)/span,0,1);
+  if(!t)return;
+  ctx.globalAlpha*=1-t;
+  if(style.exitMode==='up'||style.exitMode==='down')ctx.translate(0,(style.exitMode==='up'?-1:1)*size*.8*t*t);
+  if(style.exitMode==='shrink'){ctx.translate(x,y);ctx.scale(1-t,1-t);ctx.translate(-x,-y);}
+}
 function draw(canvas, style, cue, time, thumbnail=false) {
   const ctx = canvas.getContext('2d');
   const width = canvas.width;
@@ -212,6 +270,8 @@ function draw(canvas, style, cue, time, thumbnail=false) {
     const value = Number(style[key] ?? motionDefaults[key]);
     return clamp(Number.isFinite(value) ? value : Number(motionDefaults[key]),0,max)/100;
   };
+  ctx.save();
+  if(style.exitScope==='cue')applyExit(ctx,style,time,cue.end,cue.end-cue.start,centreX,baseline-blockTop/2,fontSize);
   lines.forEach((line,i) => {
     const y = baseline-(lines.length-1-i)*gap;
     const activePart = line.find(part => part.from!==null && relative>=part.from && relative<part.to);
@@ -236,7 +296,8 @@ function draw(canvas, style, cue, time, thumbnail=false) {
       const h=fontSize, hop=Math.sin(Math.PI*progress)*h*.12;
       const padX = h*setting('backingPadX',80), padY = h*setting('backingPadY',50);
       ctx.save();
-      ctx.globalAlpha = setting('backingOpacity',100);
+      if(style.exitScope==='word')applyExit(ctx,style,relative,active.part.to,duration,active.x+active.w/2,y-h*.4,h);
+      ctx.globalAlpha *= setting('backingOpacity',100);
       ctx.fillStyle=style.backing;
       ctx.beginPath();
       ctx.roundRect(active.x-padX,y-h*.87-hop-padY,ctx.measureText(active.part.text.trimEnd()).width+2*padX,h*1.12+2*padY,h*setting('backingRadius',100));
@@ -249,6 +310,10 @@ function draw(canvas, style, cue, time, thumbnail=false) {
       const onset=relative-part.from;
       if(style.technique==='rise' && timed && onset<0) continue;
       ctx.save();
+      if(timed && style.exitScope==='word'){
+        if(relative>=part.to){ctx.restore();continue;}
+        applyExit(ctx,style,relative,part.to,part.to-part.from,x+w/2,y-fontSize*.4,fontSize);
+      }
       if (pos.scale !== 1) {
         ctx.translate(x,y);
         ctx.scale(pos.scale,pos.scale);
@@ -256,15 +321,20 @@ function draw(canvas, style, cue, time, thumbnail=false) {
       }
       if(style.technique==='rise' && timed) {
         const entrance=clamp(onset/Math.min(.18,Math.max(.02,(part.to-part.from)*.5)),0,1);
-        ctx.translate(0,fontSize*.35*(1-entrance)**2); ctx.globalAlpha=entrance;
+        const travel=fontSize*(1-entrance)**2/100;
+        ctx.translate(clamp(+style.riseX,-200,200)*travel,clamp(+style.riseY,-200,200)*travel);
+        ctx.globalAlpha*=entrance;
       }
-      if(style.shadow==='1') {
-        ctx.shadowColor=style.shadowColour;
-        ctx.shadowBlur=clamp(+style.blur,0,50)*fontSize/100;
-        ctx.shadowOffsetX=clamp(+style.shadowX,-50,50)*fontSize/100;
-        ctx.shadowOffsetY=clamp(+style.shadowY,-50,50)*fontSize/100;
+      if(style.shadow==='1' && +style.shadowAlpha){
+        const mask=shadowGlyph(ctx,part.text,fontSize,style);
+        ctx.save();ctx.globalAlpha*=setting('shadowAlpha',100);
+        ctx.drawImage(mask.image,x-mask.x+fontSize*clamp(+style.shadowX,-50,50)/100,y-mask.y+fontSize*clamp(+style.shadowY,-50,50)/100);
+        ctx.restore();
       }
-      if(style.stroke) { ctx.strokeText(part.text,x,y); ctx.shadowColor='transparent'; }
+      if(+style.stroke && +style.outlineAlpha){
+        ctx.save();ctx.globalAlpha*=setting('outlineAlpha',100);
+        ctx.strokeText(part.text,x,y);ctx.restore();
+      }
       ctx.fillStyle=pos===active && style.technique!=='sweep' ? style.highlight : style.textColour;
       ctx.fillText(part.text,x,y);
       ctx.shadowColor='transparent';
@@ -282,15 +352,20 @@ function draw(canvas, style, cue, time, thumbnail=false) {
       const by=y-fontSize*(active.scale*1.04+.44*Math.sin(Math.PI*progress));
       ctx.save();ctx.fillStyle=style.markerColour;
       const scale=clamp(Number(style.iconScale)||100,25,300)/100;
-      ctx.translate(bx,by);ctx.scale(scale,scale);ctx.translate(-bx,-by);
-      if(style.marker==='custom') {
-        if(iconImage){const image=markerImage(style), side=fontSize*.52, ratio=Math.min(side/image.width,side/image.height);ctx.drawImage(image,bx-image.width*ratio/2,by-image.height*ratio/2,image.width*ratio,image.height*ratio);}
-      } else if(style.marker==='ball') {ctx.beginPath();ctx.arc(bx,by,fontSize*.105,0,2*Math.PI);ctx.fill();}
-      else {ctx.textAlign='center';ctx.textBaseline='middle';ctx.font='bold '+fontSize*.4+'px sans-serif';ctx.fillText(style.marker==='star'?'★':'♪',bx,by);}
+      const diameter=fontSize*scale*(style.marker==='ball'?.21:style.marker==='custom'?.52:.4);
+      if(style.exitScope==='word')applyExit(ctx,style,relative,active.part.to,duration,bx,by,fontSize);
+      if(style.markerShadow==='1'){
+        ctx.shadowColor=style.markerShadowColour+Math.round(255*setting('markerShadowAlpha',100)).toString(16).padStart(2,'0');
+        ctx.shadowBlur=diameter*setting('markerBlur',100);
+        ctx.shadowOffsetX=diameter*clamp(+style.markerDX,-100,100)/100;
+        ctx.shadowOffsetY=diameter*clamp(+style.markerDY,-100,100)/100;
+      }
+      ctx.drawImage(markerSprite(style),bx-diameter,by-diameter,diameter*2,diameter*2);
       ctx.restore();
     }
   });
-  return {boxTop:baseline-blockTop,boxBottom:baseline+bottom,top:Math.max(0,Math.floor(baseline-(lines.length-1)*gap-fontSize*3.1)),bottom:Math.min(height,Math.ceil(baseline+fontSize*2.6))};
+  ctx.restore();
+  return {boxTop:baseline-blockTop,boxBottom:baseline+bottom,top:Math.max(0,Math.floor(baseline-(lines.length-1)*gap-fontSize*8)),bottom:Math.min(height,Math.ceil(baseline+fontSize*8))};
 }
 
 function report(message,error=false) {
@@ -714,7 +789,7 @@ $('exportMov').onclick = async () => {
 function readyFont(style) {
   return document.fonts.load(style.slant+' '+style.weight+' 32px "'+style.font+'"');
 }
-document.fonts.addEventListener('loadingdone',paint);
+document.fonts.addEventListener('loadingdone',()=>{glyphCache.clear();paint();});
 const lookKey='karaoke.techniques.v1';
 function readLooks() {try{return JSON.parse(localStorage.getItem(lookKey)||'[]');}catch{return [];}}
 function refreshLooks() {
@@ -801,6 +876,14 @@ function clearSelection(){selectedTemplate=-1;cards.forEach(c=>c.button.setAttri
 function conditionalControls(){
   $('palette').value=Object.keys(palettes).find(name=>colourIds.every((id,i)=>$(id).value===palettes[name][i]))||'';
 
+  const rise=$('technique').value==='rise',marker=!!$('marker').value;
+  const controls=[
+    [['riseX','riseY'],rise],[['exitMs'],$('exitMode').value!=='cut'],
+    [['shadowAlpha','spread'],$('shadow').value==='1'],[['outlineAlpha'],+$('stroke').value>0],
+    [['markerStroke','markerShadow'],marker],[['markerStrokeAlpha'],marker && +$('markerStroke').value>0],
+    [['markerShadowAlpha','markerBlur','markerDX','markerDY'],marker && $('markerShadow').value==='1']
+  ];
+  for(const [ids,visible] of controls)for(const id of ids)$(id).closest('label').hidden=!visible;
   for(const [id,visible] of [...backingIds.filter(id=>id!=='backing').map(id=>[id,$('technique').value==='plate']),['wordScale',$('technique').value==='scale'],['iconScale',!!$('marker').value],['tint',$('marker').value==='custom'],...['blur','shadowX','shadowY'].map(id=>[id,$('shadow').value==='1'])]) $(id).closest('label').hidden=!visible;
 }
 function applyTemplate(index){
