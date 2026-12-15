@@ -8,7 +8,7 @@ const fontFiles=new Map();
 let linkedMedia='';
 let videoFile=null,iconImage=null,iconData='',tinted=null,tintKey='',conversion=null;
 const motionDefaults = {
-  riseX:'0',riseY:'35',exitMode:'cut',exitScope:'cue',exitMs:'240',
+  riseX:'0',riseY:'35',exitMode:'cut',exitScope:'cue',holdMs:'0',exitMs:'240',
   outlineAlpha:'100',shadowAlpha:'100',spread:'0',markerStroke:'0',markerStrokeAlpha:'100',
   markerShadow:'0',markerBlur:'12',markerDX:'5',markerDY:'10',markerShadowAlpha:'65',
   markerOutlineColour:'#191513',markerShadowColour:'#000000',backingOpacity:'100',backingRadius:'14',backingPadX:'7',backingPadY:'0',wordScale:'145'};
@@ -22,7 +22,15 @@ const lyricHistory=[];
 const lyricRedo=[];
 const lyricDraftFields=new Set();
 let cueButtons = new Map();
-const fullDuration = () => Math.max(Number.isFinite(audio.duration) ? audio.duration : 0,...states.cues.map(cue => cue.end),0);
+const holdSeconds = style => clamp(Number(style ? style.holdMs : $('holdMs').value)||0,0,5000)/1000;
+function displayEnd(cues,i,hold){
+  const end=cues[i].end;
+  return Math.max(end,Math.min(end+hold,cues[i+1]?.start ?? Infinity));
+}
+function fullDuration(){
+  const hold=holdSeconds();
+  return states.cues.reduce((length,_,i)=>Math.max(length,displayEnd(states.cues,i,hold)),Number.isFinite(audio.duration)?audio.duration:0);
+}
 const clamp = (n,min,max) => Math.min(max,Math.max(min,n));
 const sizeSelect = $('size');
 const quickSize = $('quickSize');
@@ -95,10 +103,11 @@ function styleOptions() {
     fontSize:clamp(Number($('fontSize').value)||6,2,16),autoPlacement:$('position').value==='auto',position:placement(width,height).y,boxX:placement(width,height).x,boxWidth:placement(width,height).w,
     textColour:$('textColour').value,highlight:$('highlight').value,stroke:Number($('stroke').value)};
 }
-const activeAt = (cues,t) => {
+const activeAt = (cues,t,style) => {
+  const hold=holdSeconds(style);
   for (let i=cues.length-1;i>=0;i--) {
     const cue = cues[i];
-    if (t >= cue.start && t < cue.end) return cue;
+    if (t >= cue.start && t < displayEnd(cues,i,hold)) return cue;
   }
   return null;
 };
@@ -173,9 +182,17 @@ function markerSprite(style){
   }
   g.drawImage(face,0,0);markerCache={key,source:iconImage,image};return image;
 }
-function applyExit(ctx,style,time,end,duration,x,y,size){
+const riseDuration = part => Math.min(.18,Math.max(.02,(part.to-part.from)*.5));
+function applyExit(ctx,style,time,end,duration,x,y,size,ready){
   if(!style.exitMode || style.exitMode==='cut')return;
-  const span=Math.min(clamp(+style.exitMs,20,2000)/1000,Math.max(.001,duration/2));
+  let span=Math.min(clamp(+style.exitMs,20,2000)/1000,Math.max(.001,duration/2));
+  // On tight transitions, keep the entrance intact and reserve a short fade.
+  const hold=holdSeconds(style);
+  if(hold){
+    const available=Math.max(0,end-ready);
+    span=Math.min(span,Math.max(available-hold,available*.2));
+    if(!span)return;
+  }
   const t=clamp(1-(end-time)/span,0,1);
   if(!t)return;
   ctx.globalAlpha*=1-t;
@@ -273,15 +290,22 @@ function draw(canvas, style, cue, time, thumbnail=false) {
     return clamp(Number.isFinite(value) ? value : Number(motionDefaults[key]),0,max)/100;
   };
   ctx.save();
-  if(style.exitScope==='cue')applyExit(ctx,style,time,cue.end,cue.end-cue.start,centreX,baseline-blockTop/2,fontSize);
+  const hold=holdSeconds(style);
+  const index=hold ? states.cues.indexOf(cue) : -1;
+  const screenEnd=(index<0 ? cue.end+hold : displayEnd(states.cues,index,hold))-cue.start;
+  const wordEnd=part=>hold ? Math.min(screenEnd,part.to+hold) : part.to;
+  const readyAt=part=>part.from+(style.technique==='rise'?riseDuration(part):0);
+  const wordExit=(part,x,y,h)=>applyExit(ctx,style,relative,wordEnd(part),part.to-part.from,x,y,h,readyAt(part));
+  const last=hold ? lines.flat().filter(p=>p.from!==null && p.text.trim()).at(-1) : null;
+  if(style.exitScope==='cue')applyExit(ctx,style,relative,screenEnd,cue.end-cue.start,centreX,baseline-blockTop/2,fontSize,last?readyAt(last):0);
   lines.forEach((line,i) => {
     const y = baseline-(lines.length-1-i)*gap;
-    const activePart = line.find(part => part.from!==null && relative>=part.from && relative<part.to);
+    const activePart = line.find(part => part.from!==null && relative>=part.from && relative<(part===last ? wordEnd(part) : part.to));
     const duration = activePart ? activePart.to-activePart.from : 0;
     const elapsed = activePart ? relative-activePart.from : 0;
-    const progress = duration ? elapsed/duration : 0;
+    const progress = duration ? clamp(elapsed/duration,0,1) : 0;
     const ramp = Math.min(.12,duration/2);
-    const phase = ramp ? clamp(Math.min(elapsed,duration-elapsed)/ramp,0,1) : 0;
+    const phase = ramp ? clamp(Math.min(elapsed,wordEnd(activePart)-relative)/ramp,0,1) : 0;
     const activeScale = 1+amount*phase*phase*(3-2*phase);
     let rowWidth = 0;
     const placements = line.map(part => {
@@ -298,7 +322,7 @@ function draw(canvas, style, cue, time, thumbnail=false) {
       const h=fontSize, hop=Math.sin(Math.PI*progress)*h*.12;
       const padX = h*setting('backingPadX',80), padY = h*setting('backingPadY',50);
       ctx.save();
-      if(style.exitScope==='word')applyExit(ctx,style,relative,active.part.to,duration,active.x+active.w/2,y-h*.4,h);
+      if(style.exitScope==='word')wordExit(active.part,active.x+active.w/2,y-h*.4,h);
       ctx.globalAlpha *= setting('backingOpacity',100);
       ctx.fillStyle=style.backing;
       ctx.beginPath();
@@ -313,8 +337,8 @@ function draw(canvas, style, cue, time, thumbnail=false) {
       if(style.technique==='rise' && timed && onset<0) continue;
       ctx.save();
       if(timed && style.exitScope==='word'){
-        if(relative>=part.to){ctx.restore();continue;}
-        applyExit(ctx,style,relative,part.to,part.to-part.from,x+w/2,y-fontSize*.4,fontSize);
+        if(relative>=wordEnd(part)){ctx.restore();continue;}
+        wordExit(part,x+w/2,y-fontSize*.4,fontSize);
       }
       if (pos.scale !== 1) {
         ctx.translate(x,y);
@@ -322,7 +346,7 @@ function draw(canvas, style, cue, time, thumbnail=false) {
         ctx.translate(-x,-y);
       }
       if(style.technique==='rise' && timed) {
-        const entrance=clamp(onset/Math.min(.18,Math.max(.02,(part.to-part.from)*.5)),0,1);
+        const entrance=clamp(onset/riseDuration(part),0,1);
         const travel=fontSize*(1-entrance)**2/100;
         ctx.translate(clamp(+style.riseX,-200,200)*travel,clamp(+style.riseY,-200,200)*travel);
         ctx.globalAlpha*=entrance;
@@ -355,7 +379,7 @@ function draw(canvas, style, cue, time, thumbnail=false) {
       ctx.save();ctx.fillStyle=style.markerColour;
       const scale=clamp(Number(style.iconScale)||100,25,300)/100;
       const diameter=fontSize*scale*(style.marker==='ball'?.21:style.marker==='custom'?.52:.4);
-      if(style.exitScope==='word')applyExit(ctx,style,relative,active.part.to,duration,bx,by,fontSize);
+      if(style.exitScope==='word')wordExit(active.part,bx,by,fontSize);
       if(style.markerShadow==='1'){
         ctx.shadowColor=style.markerShadowColour+Math.round(255*setting('markerShadowAlpha',100)).toString(16).padStart(2,'0');
         ctx.shadowBlur=diameter*setting('markerBlur',100);
@@ -598,7 +622,7 @@ async function exportPng() {
     for(let i=0;i<total;i++) {
       if (states.cancel) { report('Render cancelled.'); return; }
       const t = i/style.fps;
-      const cue = activeAt(cues,t);
+      const cue = activeAt(cues,t,style);
       if (cue) draw(canvas,style,cue,t);
       const png = cue ? await asPng(canvas) : blank;
       await zip.add('karaoke_'+String(i+1).padStart(6,'0')+'.png',png);
@@ -823,7 +847,7 @@ $('exportMov').onclick = async () => {
     for(let i=0;i<total;i++) {
       if(states.cancel) throw new DOMException('Cancelled','AbortError');
       const t=i/style.fps;
-      const band=draw(canvas,style,activeAt(states.cues,t),t);
+      const band=draw(canvas,style,activeAt(states.cues,t,style),t);
       band.pixels=band.bottom>band.top ? new Uint32Array(ctx.getImageData(0,band.top,canvas.width,band.bottom-band.top).data.buffer) : new Uint32Array();
       const key=i%(style.fps*2)===0;
       await movie.frame(encodeFrame(canvas.width,canvas.height,band,previous,key),key);
@@ -987,7 +1011,7 @@ $('exportMp4').onclick=async()=>{
     const {burnVideo}=await import('./burn.js');
     const layer=document.createElement('canvas');layer.width=config.width;layer.height=config.height;
     progress.max=1;progress.value=0;progress.hidden=false;report('Preparing captioned MP4…');
-    const result=await burnVideo(file,config,t=>{draw(layer,config,activeAt(states.cues,t),t);return layer;},{
+    const result=await burnVideo(file,config,t=>{draw(layer,config,activeAt(states.cues,t,config),t);return layer;},{
       stream,onReady:c=>{conversion=c;if(states.cancel)throw new DOMException('Cancelled','AbortError');},
       onProgress:f=>{progress.value=f;report('Encoding captioned MP4 · '+Math.round(f*100)+'%');}
     });
