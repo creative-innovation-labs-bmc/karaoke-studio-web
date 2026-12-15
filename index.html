@@ -24,7 +24,7 @@
 #lyricMotion label{min-width:0}
 #timingHint{line-height:1.45}
 </style>
-<main>
+<link rel="stylesheet" href="./timeline.css?v=timeline1"><main>
 <header><h1>Karaoke Export</h1><div class="top-actions"><button id="saveProject">Save project</button><label class="upload">Open project<input type="file" id="openProject" accept=".json"></label><button id="demo">Try demo</button><label class="upload">Import lyrics<input id="lyrics" type="file" accept=".ass,.ssa,.srt"></label><label class="upload">Add audio / MP4<input id="audioFile" type="file" accept="video/mp4,.mp4,audio/*,.wav,.mp3,.m4a,.flac,.ogg"></label></div></header>
 <section class="templates" aria-labelledby="galleryTitle"><div class="gallery-head"><div><h2 id="galleryTitle">Choose a template</h2><p>See the motion, then personalise it for your song.</p></div><div class="buttons"><button id="prevTemplates" aria-label="Previous templates">Previous</button><span id="galleryRange" aria-live="polite" class="micro"></span><button id="nextTemplates" aria-label="Next templates">Next</button><label>Browse <select id="filter"><option>All templates</option><option>Sweep</option><option>Backing</option><option>Entrance</option><option>Active word</option><option>Scaling</option></select></label></div></div><div id="gallery"></div></section>
 <div class="files micro"><span id="lyricName" class="file">No lyrics loaded</span><span id="audioName" class="file">No media loaded</span></div>
@@ -33,8 +33,14 @@
 <section class="panel" aria-labelledby="previewLabel">
 <div class="bar"><h2 id="previewLabel">Preview</h2><button type="button" class="micro" id="formatLabel" aria-expanded="false" aria-controls="quickFormat" title="Change resolution and frame rate"></button></div>
 <div id="quickFormat" class="body controls" hidden><label>Quick frame size<select id="quickSize"></select></label><label>Quick frame rate<select id="quickFps"></select></label><button type="button" id="quickCustom">Custom resolution…</button><button type="button" id="quickDone">Done</button></div>
-<details><summary>Preview guides and text box</summary><div class="body controls"><label><input type="checkbox" id="editBox">Drag or resize text box</label><label><input type="checkbox" id="thirds">Rule of thirds</label><label><input type="checkbox" id="centreGuide">Centre lines</label><label>Platform guide<select id="platform"><option value="">Off</option><option>Instagram Reels</option><option>YouTube Shorts</option><option>LinkedIn feed</option></select></label><span class="micro">Platform guides approximate interface coverage. Reels and Shorts guides are designed for 9:16.</span></div></details><div class="stage"><video id="audio" preload="auto" playsinline hidden></video><canvas id="canvas" width="960" height="540" role="img" aria-label="Karaoke overlay preview"></canvas><div id="guides"><i id="thirdLines" hidden></i><i id="midLines" hidden></i><i id="safeArea" hidden></i><div id="dragBox" hidden><b id="resizeBox" title="Resize text box"></b></div></div></div>
-<div class="transport"><button id="play" aria-label="Play or pause">Play</button><input id="scrub" type="range" min="0" max="1" step=".001" value="0" aria-label="Playhead"><output id="clock"></output></div>
+<details><summary>Preview guides and text box</summary><div class="body controls"><label><input type="checkbox" id="editBox">Drag or resize text box</label><label><input type="checkbox" id="thirds">Rule of thirds</label><label><input type="checkbox" id="centreGuide">Centre lines</label><label>Platform guide<select id="platform"><option value="">Off</option><option>Instagram Reels</option><option>YouTube Shorts</option><option>LinkedIn feed</option></select></label><span class="micro">Platform guides approximate interface coverage. Reels and Shorts guides are designed for 9:16.</span></div></details><div id="player"><div class="stage"><video id="audio" preload="auto" playsinline hidden></video><canvas id="canvas" width="960" height="540" role="img" aria-label="Karaoke overlay preview"></canvas><div id="guides"><i id="thirdLines" hidden></i><i id="midLines" hidden></i><i id="safeArea" hidden></i><div id="dragBox" hidden><b id="resizeBox" title="Resize text box"></b></div></div></div>
+<div class="transport"><button id="play" aria-label="Play or pause">Play</button><input id="scrub" type="range" min="0" max="1" step=".001" value="0" aria-label="Playhead"><output id="clock"></output><button type="button" id="expand" aria-label="Full screen" title="Full screen (F)"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 8V2H8 M12 2H18V8 M18 12V18H12 M8 18H2V12"/></svg></button></div></div>
+<section id="timeline" hidden aria-label="Lyric timeline">
+<div class="tl-head"><strong id="lineNumber">Lyric timeline</strong><button id="prevLine" aria-label="Previous lyric">‹</button><button id="nextLine" aria-label="Next lyric">›</button><button id="replayLine">↻ Replay</button><button id="lessZoom" aria-label="Zoom out">−</button><button id="moreZoom" aria-label="Zoom in">+</button></div>
+<div class="tl-key"><span style="--colour:#ad96ff" id="inTime">Entrance</span><span style="--colour:#a6db69" id="stayTime">Hold</span><span style="--colour:#ffac77" id="outTime">Exit</span></div>
+<div id="trackScroll"><div id="trackRows"></div></div>
+<div class="tl-foot" id="trackHelp">Drag purple to change the entrance or green to extend the hold. Click the ruler to scrub.</div>
+</section>
 
 </section>
 <section class="panel options" aria-labelledby="styleLabel">
@@ -87,5 +93,5 @@
 </div>
 </div>
 </main>
-<script type="module" src="./app.js?v=lyric-speed"></script>
+<script type="module" src="./app.js?v=timeline1"></script>
 </html>
