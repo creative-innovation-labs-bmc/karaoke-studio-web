@@ -1,0 +1,61 @@
+#workspace{align-items:start;gap:20px;--gutter:12px;scroll-margin-top:var(--gutter)}
+#inspector{min-width:0;min-height:calc(100dvh - 24px)}
+#workTabs{display:flex;gap:4px;position:sticky;top:0;z-index:8;background:#1c1e22;border:1px solid #393c42;padding:5px;border-radius:12px;margin-bottom:10px;box-shadow:0 5px 14px #0002}
+#workTabs button{display:flex;align-items:center;justify-content:center;gap:7px;flex:1;border-color:transparent;color:#cbcdd5;background:transparent;padding:9px 5px;font-size:14px}
+#workTabs button:hover{background:#303339}
+#workTabs button[aria-selected=true]{background:var(--lime);color:#16200c}
+#workTabs svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+#inspector .panel{margin:0}
+#inspector .controls{grid-template-columns:repeat(2,minmax(0,1fr));align-items:end}
+#inspector .controls>*{min-width:0;max-width:100%}
+#inspector .controls input,#inspector .controls select{min-width:0;max-width:100%}
+#inspector :is(summary,input,select,button,textarea){scroll-margin-block:78px 18px}
+#stylesPane>details:first-of-type{border:0}
+#stylesPane>details>summary{list-style:none;display:flex;align-items:center;justify-content:space-between;padding:13px 16px}
+#stylesPane>details>summary::-webkit-details-marker{display:none}
+#stylesPane>details>summary:after{content:'';width:7px;height:7px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(45deg);margin-right:4px}
+#stylesPane>details[open]>summary:after{transform:rotate(225deg)}
+#stylesPane summary:hover{background:#ffffff07}
+#stylesPane>details[open]{background:#212429}
+#stylesPane .controls label:has(#palette),#stylesPane .controls label:has(#position){grid-column:1/-1}
+#stylesPane .controls .upload{color:var(--ink);font-weight:600}
+#feedback{padding:10px 12px;overflow-wrap:anywhere}
+#feedback:has(progress:not([hidden])){position:sticky;bottom:0;z-index:6;background:var(--surface);border:1px solid var(--edge);border-radius:10px}
+#feedback progress{width:100%}
+#lyricsPane:has(#editor:not([hidden])) #cues{max-height:154px}
+#monitor .bar{padding:8px 14px}
+#monitor summary{padding:9px 14px;font-size:14px}
+#monitor .transport{padding:8px 14px}
+#monitor #timeline{padding:10px 14px}
+#monitor .tl-key{margin:7px 0}
+#monitor .tl-foot{margin-top:6px}
+#hintBox{position:fixed;z-index:2147483647;background:#f2f4f8;color:#161920;padding:8px 11px;border-radius:7px;font:500 13px/1.42 'Open Sans',Arial,sans-serif;max-width:min(268px,90vw);box-shadow:0 4px 20px #0007;pointer-events:none}
+@media(min-width:801px){
+ #workspace{grid-template-columns:minmax(0,1.65fr) minmax(340px,1fr)}
+ #monitor{position:sticky;top:var(--gutter);min-width:0}
+ #monitor>.panel{max-height:calc(100dvh - 24px);overflow:auto;scrollbar-width:thin}
+ #player:not(.big) .stage{width:min(100%,calc(clamp(180px,100dvh - 420px,65dvh) * var(--ratio,1.77778)))}
+ #trackScroll{max-height:clamp(108px,100dvh - var(--occupied,600px),248px)}
+ #monitor:has(details[open],#quickFormat:not([hidden])) #player:not(.big) .stage{width:min(100%,calc(36dvh * var(--ratio,1.77778)))}
+ #monitor:has(details[open],#quickFormat:not([hidden]))>.panel{scroll-padding:8px}
+}
+@media(max-width:800px){
+ #workspace{display:block}
+ #monitor,#monitor>.panel{display:contents}
+ #monitor>.panel>:is(.bar,details,#quickFormat){background:var(--surface)}
+ #monitor>.panel>.bar{border-radius:12px 12px 0 0}
+ #monitor .bar{flex-wrap:wrap}
+ #player:not(.big){position:sticky;top:0;z-index:10;box-shadow:0 6px 14px #0004}
+ #player:not(.big) .stage{width:min(100%,calc(32dvh * var(--ratio,1.77778)))}
+ #timeline{margin-bottom:12px}
+ #workTabs{top:var(--playerH,0px);z-index:9}
+ #inspector :is(summary,input,select,button,textarea){scroll-margin-top:calc(var(--playerH,0px) + 66px)}
+ #inspector{min-height:calc(100dvh - var(--playerH,0px))}
+ #inspector .controls{gap:10px}
+ #monitor #timeline{padding:10px}
+ #trackScroll{max-height:200px}
+}
+@media(max-height:520px) and (max-width:800px){
+ #player:not(.big) .stage{width:min(100%,calc(24dvh * var(--ratio,1.77778)))}
+ #monitor .transport{padding-block:3px}
+}
