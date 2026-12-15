@@ -14,6 +14,15 @@
 #guides #safeArea{border:1px dashed #ffdf86;box-shadow:0 0 0 150vmax #0005}
 #safeArea::after{content:attr(data-note);position:absolute;left:0;top:100%;padding:3px;background:#17191bd9;color:#ffe095;font:11px Arial}
 #dragBox{position:absolute;border:1px dashed #89c925;pointer-events:auto;cursor:move;touch-action:none}#resizeBox{position:absolute;right:0;top:50%;transform:translate(50%,-50%);width:18px;height:24px;border-radius:4px;background:#89c925;cursor:ew-resize}
+
+#lyricMotion{display:grid;gap:12px;background:#15171b;padding:14px;border:1px solid #41454d;border-radius:12px;min-width:0}
+#targets{display:flex;flex-wrap:wrap;gap:6px}
+#targets button{font-size:13px;padding:6px 10px;overflow-wrap:anywhere;max-width:100%}
+#targets button[aria-pressed=true]{background:var(--lime);color:#17210a}
+#targets .adjusted:after{content:" •";font-weight:bold}
+#lyricMotion input{width:100%;min-width:0;margin:0}
+#lyricMotion label{min-width:0}
+#timingHint{line-height:1.45}
 </style>
 <main>
 <header><h1>Karaoke Export</h1><div class="top-actions"><button id="saveProject">Save project</button><label class="upload">Open project<input type="file" id="openProject" accept=".json"></label><button id="demo">Try demo</button><label class="upload">Import lyrics<input id="lyrics" type="file" accept=".ass,.ssa,.srt"></label><label class="upload">Add audio / MP4<input id="audioFile" type="file" accept="video/mp4,.mp4,audio/*,.wav,.mp3,.m4a,.flac,.ogg"></label></div></header>
@@ -49,11 +58,22 @@
 <label>Lines per screen<select id="lineLimit"><option value="1">One</option><option value="2">Up to two</option><option value="3">Up to three</option></select></label>
 <label>Apply to<select id="layoutScope"><option value="all">Whole song</option><option value="one">Selected cue</option></select></label>
 <button id="arrange">Arrange lyrics</button></div></details>
-<p class="body micro">Select a cue to edit spelling or split it at a word.</p>
+<p class="body micro">Select a cue to edit lyrics, adjust word timing, split or merge screens.</p>
 <div class="buttons body"><button type="button" id="undoLyrics" title="Undo lyric change (Ctrl+Z or ⌘Z)" disabled>Undo lyric change</button><button type="button" id="redoLyrics" title="Redo lyric change (Ctrl+Shift+Z or ⌘Shift+Z)" disabled>Redo</button></div>
 <div id="cues" class="cue-list"></div>
 <form id="editor" class="editor" hidden>
 <label>Lyric text<textarea id="cueText" required></textarea></label>
+<section id="lyricMotion">
+<strong>Lyric timing</strong>
+<div id="targets" aria-label="Choose a word or the whole screen"></div>
+<div class="row">
+<label>Entrance (ms)<input id="localIn" type="number" min="0" max="5000" step="1" placeholder="Auto"><input aria-label="Entrance duration" type="range" min="0" max="2000" id="inRange"></label>
+<label>Stay visible (ms)<input id="localStay" type="number" min="0" max="30000" step="1" placeholder="Auto"><input aria-label="Hold duration" type="range" min="0" max="5000" id="stayRange"></label>
+</div>
+<div class="micro" id="timingHint"></div>
+<div class="buttons"><button type="button" id="tryTiming" class="primary">Apply &amp; replay</button><button type="button" id="resetTiming">Reset selection</button></div>
+</section>
+
 <div class="row"><label>Start (seconds)<input id="cueStart" type="number" min="0" step=".001" required></label><label>End (seconds)<input id="cueEnd" type="number" min=".01" step=".001" required></label></div>
 <div class="buttons"><button type="submit">Apply cue edit</button><button type="button" id="splitCue">Split at cursor</button><button type="button" id="mergePrev">Merge with previous</button><button type="button" id="mergeNext">Merge with next</button><button type="button" id="cancelEdit">Close</button></div>
 <p class="micro">Press Enter for a line break on the same screen. To start a new screen, place the cursor before a word and choose Split at cursor.</p>
@@ -67,5 +87,5 @@
 </div>
 </div>
 </main>
-<script type="module" src="./app.js?v=note-hold"></script>
+<script type="module" src="./app.js?v=lyric-speed"></script>
 </html>

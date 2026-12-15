@@ -1,4 +1,5 @@
-import {editText,layoutCue} from './layout.js';
+import {editText,layoutCue,wordsOf} from './layout.js?v=lyric-speed';
+import {plan,riseDuration} from './timing.js?v=lyric-speed';
 import {Movie,encodeFrame} from './movie.js';
 import {cueText,estimatedCue,importLyrics,stamp,exportSrt,exportAss,ZipWriter} from './karaoke.js';
 const $ = id => document.getElementById(id);
@@ -23,13 +24,19 @@ const lyricRedo=[];
 const lyricDraftFields=new Set();
 let cueButtons = new Map();
 const holdSeconds = style => clamp(Number(style ? style.holdMs : $('holdMs').value)||0,0,5000)/1000;
-function displayEnd(cues,i,hold){
+function motionStyle(){
+  return Object.fromEntries(['technique','exitMode','exitScope','exitMs','holdMs'].map(id=>[id,$(id).value]));
+}
+function displayEnd(cues,i,hold,style){
+  const cue=cues[i];
+  const local=plan(cue,style,(cues[i+1]?.start??Infinity)-cue.start);
+  if(local)return cue.start+local.end;
   const end=cues[i].end;
   return Math.max(end,Math.min(end+hold,cues[i+1]?.start ?? Infinity));
 }
 function fullDuration(){
-  const hold=holdSeconds();
-  return states.cues.reduce((length,_,i)=>Math.max(length,displayEnd(states.cues,i,hold)),Number.isFinite(audio.duration)?audio.duration:0);
+  const style=motionStyle(),hold=holdSeconds(style);
+  return states.cues.reduce((length,_,i)=>Math.max(length,displayEnd(states.cues,i,hold,style)),Number.isFinite(audio.duration)?audio.duration:0);
 }
 const clamp = (n,min,max) => Math.min(max,Math.max(min,n));
 const sizeSelect = $('size');
@@ -103,11 +110,11 @@ function styleOptions() {
     fontSize:clamp(Number($('fontSize').value)||6,2,16),autoPlacement:$('position').value==='auto',position:placement(width,height).y,boxX:placement(width,height).x,boxWidth:placement(width,height).w,
     textColour:$('textColour').value,highlight:$('highlight').value,stroke:Number($('stroke').value)};
 }
-const activeAt = (cues,t,style) => {
+const activeAt = (cues,t,style=motionStyle()) => {
   const hold=holdSeconds(style);
   for (let i=cues.length-1;i>=0;i--) {
     const cue = cues[i];
-    if (t >= cue.start && t < displayEnd(cues,i,hold)) return cue;
+    if (t >= cue.start && t < displayEnd(cues,i,hold,style)) return cue;
   }
   return null;
 };
@@ -124,7 +131,7 @@ function groupWords(line) {
         continue;
       }
       if (!word) {
-        word = {text:'',space:'',from:null,to:null};
+        word = {text:'',space:'',from:null,to:null,motion:part.motion};
         words.push(word);
       }
       word.text += text;
@@ -182,17 +189,19 @@ function markerSprite(style){
   }
   g.drawImage(face,0,0);markerCache={key,source:iconImage,image};return image;
 }
-const riseDuration = part => Math.min(.18,Math.max(.02,(part.to-part.from)*.5));
-function applyExit(ctx,style,time,end,duration,x,y,size,ready){
+
+function applyExit(ctx,style,time,end,duration,x,y,size,ready,exact){
   if(!style.exitMode || style.exitMode==='cut')return;
   let span=Math.min(clamp(+style.exitMs,20,2000)/1000,Math.max(.001,duration/2));
   // On tight transitions, keep the entrance intact and reserve a short fade.
   const hold=holdSeconds(style);
-  if(hold){
+  if(hold && exact==null){
     const available=Math.max(0,end-ready);
     span=Math.min(span,Math.max(available-hold,available*.2));
     if(!span)return;
   }
+  if(exact!=null)span=exact;
+  if(!span)return;
   const t=clamp(1-(end-time)/span,0,1);
   if(!t)return;
   ctx.globalAlpha*=1-t;
@@ -207,7 +216,9 @@ function draw(canvas, style, cue, time, thumbnail=false) {
   if (!cue) return {top:0,bottom:0};
 
   let lines = [[]];
-  for(const part of cue.parts) {
+  const index=thumbnail?-1:states.cues.indexOf(cue);
+  const local=thumbnail?null:plan(cue,style,(index<0?Infinity:states.cues[index+1]?.start??Infinity)-cue.start);
+  for(const part of local?.parts??cue.parts) {
     part.text.split('\n').forEach((text,i) => {
       if (i) lines.push([]);
       if (text) lines.at(-1).push({...part,text});
@@ -291,21 +302,24 @@ function draw(canvas, style, cue, time, thumbnail=false) {
   };
   ctx.save();
   const hold=holdSeconds(style);
-  const index=hold ? states.cues.indexOf(cue) : -1;
-  const screenEnd=(index<0 ? cue.end+hold : displayEnd(states.cues,index,hold))-cue.start;
-  const wordEnd=part=>hold ? Math.min(screenEnd,part.to+hold) : part.to;
+
+  const screenEnd=(index<0 ? cue.end+hold : displayEnd(states.cues,index,hold,style))-cue.start;
+  const wordEnd=part=>part.motion ? part.motion.end : hold ? Math.min(screenEnd,part.to+hold) : part.to;
   const readyAt=part=>part.from+(style.technique==='rise'?riseDuration(part):0);
-  const wordExit=(part,x,y,h)=>applyExit(ctx,style,relative,wordEnd(part),part.to-part.from,x,y,h,readyAt(part));
-  const last=hold ? lines.flat().filter(p=>p.from!==null && p.text.trim()).at(-1) : null;
-  if(style.exitScope==='cue')applyExit(ctx,style,relative,screenEnd,cue.end-cue.start,centreX,baseline-blockTop/2,fontSize,last?readyAt(last):0);
+  const wordExit=(part,x,y,h)=>applyExit(ctx,style,relative,wordEnd(part),part.to-part.from,x,y,h,readyAt(part),part.motion?.fade);
+  const last=hold||local ? lines.flat().filter(p=>p.from!==null && p.text.trim()).at(-1) : null;
+  const separate=local?!local.group:style.exitScope==='word';
+  if(!separate)applyExit(ctx,style,relative,screenEnd,cue.end-cue.start,centreX,baseline-blockTop/2,fontSize,last?readyAt(last):0,local?.span);
   lines.forEach((line,i) => {
     const y = baseline-(lines.length-1-i)*gap;
-    const activePart = line.find(part => part.from!==null && relative>=part.from && relative<(part===last ? wordEnd(part) : part.to));
+    const activePart = line.find(part => part.from!==null && relative>=part.from && relative<Math.min(part.motion?.end??Infinity,part===last ? wordEnd(part) : part.to));
     const duration = activePart ? activePart.to-activePart.from : 0;
     const elapsed = activePart ? relative-activePart.from : 0;
     const progress = duration ? clamp(elapsed/duration,0,1) : 0;
+    const motion=activePart?.motion;
+    const entrancePhase=motion?.enter&&motion.duration ? clamp((relative-motion.from)/motion.duration,0,1) : 1;
     const ramp = Math.min(.12,duration/2);
-    const phase = ramp ? clamp(Math.min(elapsed,wordEnd(activePart)-relative)/ramp,0,1) : 0;
+    const phase = ramp ? clamp(Math.min(motion?.enter?entrancePhase:elapsed/ramp,(wordEnd(activePart)-relative)/ramp),0,1) : 0;
     const activeScale = 1+amount*phase*phase*(3-2*phase);
     let rowWidth = 0;
     const placements = line.map(part => {
@@ -322,8 +336,8 @@ function draw(canvas, style, cue, time, thumbnail=false) {
       const h=fontSize, hop=Math.sin(Math.PI*progress)*h*.12;
       const padX = h*setting('backingPadX',80), padY = h*setting('backingPadY',50);
       ctx.save();
-      if(style.exitScope==='word')wordExit(active.part,active.x+active.w/2,y-h*.4,h);
-      ctx.globalAlpha *= setting('backingOpacity',100);
+      if(separate)wordExit(active.part,active.x+active.w/2,y-h*.4,h);
+      ctx.globalAlpha *= entrancePhase*setting('backingOpacity',100);
       ctx.fillStyle=style.backing;
       ctx.beginPath();
       ctx.roundRect(active.x-padX,y-h*.87-hop-padY,ctx.measureText(active.part.text.trimEnd()).width+2*padX,h*1.12+2*padY,h*setting('backingRadius',100));
@@ -334,9 +348,12 @@ function draw(canvas, style, cue, time, thumbnail=false) {
       const {part,x,w}=pos;
       const timed=part.from!==null;
       const onset=relative-part.from;
-      if(style.technique==='rise' && timed && onset<0) continue;
+      const incoming=part.motion?.enter;
+      const age=incoming?relative-part.motion.from:onset;
+      const entering=incoming||(style.technique==='rise'&&timed);
+      if(entering && age<0)continue;
       ctx.save();
-      if(timed && style.exitScope==='word'){
+      if((timed||part.motion) && separate){
         if(relative>=wordEnd(part)){ctx.restore();continue;}
         wordExit(part,x+w/2,y-fontSize*.4,fontSize);
       }
@@ -345,9 +362,10 @@ function draw(canvas, style, cue, time, thumbnail=false) {
         ctx.scale(pos.scale,pos.scale);
         ctx.translate(-x,-y);
       }
-      if(style.technique==='rise' && timed) {
-        const entrance=clamp(onset/riseDuration(part),0,1);
-        const travel=fontSize*(1-entrance)**2/100;
+      if(entering) {
+        const duration=incoming?part.motion.duration:riseDuration(part);
+        const entrance=duration?clamp(age/duration,0,1):1;
+        const travel=style.technique==='rise'?fontSize*(1-entrance)**2/100:0;
         ctx.translate(clamp(+style.riseX,-200,200)*travel,clamp(+style.riseY,-200,200)*travel);
         ctx.globalAlpha*=entrance;
       }
@@ -365,7 +383,7 @@ function draw(canvas, style, cue, time, thumbnail=false) {
       ctx.fillText(part.text,x,y);
       ctx.shadowColor='transparent';
       if(style.technique==='sweep' && timed && onset>=0) {
-        const fill=part.sweep && part.to>part.from ? clamp(onset/(part.to-part.from),0,1) : 1;
+        const fill=incoming && part.motion.duration ? clamp(age/part.motion.duration,0,1) : part.sweep && part.to>part.from ? clamp(onset/(part.to-part.from),0,1) : 1;
         if(fill<1) {ctx.beginPath();ctx.rect(x,y-fontSize*1.6,w*fill,fontSize*2.5);ctx.clip();}
         ctx.fillStyle=style.highlight;ctx.fillText(part.text,x,y);
       }
@@ -376,10 +394,10 @@ function draw(canvas, style, cue, time, thumbnail=false) {
       const centre=p=>p.x+ctx.measureText(p.part.text.trimEnd()).width*p.scale/2;
       const bx=centre(active)+(next ? centre(next)-centre(active) : 0)*progress;
       const by=y-fontSize*(active.scale*1.04+.44*Math.sin(Math.PI*progress));
-      ctx.save();ctx.fillStyle=style.markerColour;
+      ctx.save();ctx.globalAlpha*=entrancePhase;ctx.fillStyle=style.markerColour;
       const scale=clamp(Number(style.iconScale)||100,25,300)/100;
       const diameter=fontSize*scale*(style.marker==='ball'?.21:style.marker==='custom'?.52:.4);
-      if(style.exitScope==='word')wordExit(active.part,bx,by,fontSize);
+      if(separate)wordExit(active.part,bx,by,fontSize);
       if(style.markerShadow==='1'){
         ctx.shadowColor=style.markerShadowColour+Math.round(255*setting('markerShadowAlpha',100)).toString(16).padStart(2,'0');
         ctx.shadowBlur=diameter*setting('markerBlur',100);
@@ -491,6 +509,7 @@ function setButtons() {
   for (const id of ['demo','lyrics','audioFile','preset','fontFile','looks','lookName','saveLook',...styleIds]) $(id).disabled = states.rendering;
 }
 function pause() {
+  stopAt=Infinity;
   states.playing = false;
   cancelAnimationFrame(tickId);
   audio.pause();
@@ -502,7 +521,7 @@ function tick(now) {
   states.time = Math.min(fullDuration(),synced ? audio.currentTime : anchor+(now-started)/1000);
   if (synced) { anchor = states.time; started = now; }
   paint();
-  if (states.time >= fullDuration()) pause();
+  if (states.time >= Math.min(fullDuration(),stopAt)) pause();
   else tickId = requestAnimationFrame(tick);
 }
 function seek(time) {
@@ -528,6 +547,88 @@ function play() {
   }
   tickId = requestAnimationFrame(tick);
 }
+let target=-1, overrides=[], screenSettings={}, timingText='', stopAt=Infinity;
+const readSettings=p=>({inMs:p.inMs,stayMs:p.stayMs});
+function refreshTiming(cue,keep=-1){
+  timingText=cueText(cue);
+  screenSettings=readSettings(cue);
+  overrides=wordsOf(cue).map(w=>readSettings(w.parts[0]));
+  target=keep<overrides.length?keep:-1;
+  renderTargets();
+}
+function renderTargets(){
+  const tokens=timingText.match(/\S+/gu)||[];
+  $('targets').replaceChildren();
+  ['Whole screen',...tokens].forEach((label,i)=>{
+    const b=document.createElement('button');
+    b.type='button';b.textContent=label;
+    b.onclick=()=>{target=i-1;showTiming();};
+    $('targets').append(b);
+  });
+  showTiming();
+}
+function currentSettings(){return target<0?screenSettings:overrides[target];}
+const fields=[['localIn','inRange','inMs'],['localStay','stayRange','stayMs']];
+function showTiming(){
+  const settings=currentSettings();
+  for(const [id,slider,key] of fields){
+    const fallback=target<0||key==='stayMs'&&$('exitScope').value==='cue'?undefined:screenSettings[key];
+    $(id).placeholder=fallback==null?'Auto':String(fallback);
+    $(id).value=settings[key]??'';
+    $(slider).value=settings[key]??fallback??(key==='inMs'?180:0);
+  }
+  hintTiming();
+}
+function hintTiming(){
+  Array.from($('targets').children).forEach((b,i)=>{
+    const obj=i?overrides[i-1]:screenSettings;
+    b.setAttribute('aria-pressed',String(i-1===target));
+    b.classList.toggle('adjusted',obj.inMs!=null||obj.stayMs!=null);
+  });
+  $('timingHint').textContent=(target<0?($('exitScope').value==='word'?'Each word holds after its entrance.':'The screen holds after the last word enters.'):'Word '+(target+1)+' holds after its entrance, then exits independently.')+' Lower entrance values are faster. Blank inherits defaults. The next screen takes priority.';
+}
+for(const [id,slider,key] of fields){
+  $(slider).oninput=()=>{$(id).value=$(slider).value;$(id).oninput();};
+  $(id).oninput=()=>{
+    currentSettings()[key]=$(id).value===''?undefined:clamp(+$(id).value,0,+$(id).max);
+    $(slider).value=$(id).value||0;
+    hintTiming();
+  };
+}
+$('resetTiming').onclick=()=>{Object.assign(currentSettings(),{inMs:undefined,stayMs:undefined});showTiming();};
+$('cueText').addEventListener('input',()=>{
+  const value=$('cueText').value.trim();
+  const old=timingText.match(/\S+/gu)||[],next=value.match(/\S+/gu)||[];
+  if(old.length!==next.length){
+    let a=0,b=0;
+    while(a<Math.min(old.length,next.length)&&old[a]===next[a])a++;
+    while(b<Math.min(old.length,next.length)-a&&old.at(-1-b)===next.at(-1-b))b++;
+    overrides=next.map((_,i)=>i<a?overrides[i]:i>=next.length-b?overrides[i+old.length-next.length]:{});
+    target=-1;
+  }
+  timingText=value;renderTargets();
+});
+function withTiming(cue){
+  const changed=overrides.some(o=>o.inMs!=null||o.stayMs!=null)||cue.parts.some(p=>p.inMs!=null||p.stayMs!=null);
+  const parts=changed?wordsOf(cue).flatMap((w,i)=>w.parts.map((p,j)=>({...p,...overrides[i],text:p.text+(j===w.parts.length-1?w.after:'')}))):cue.parts;
+  return {...cue,...screenSettings,parts};
+}
+$('tryTiming').onclick=()=>{
+  if(!states.selected||!$('editor').reportValidity())return;
+  const keep=target;
+  if(!applyLyrics(c=>[c===states.selected?editedCue(c):c],'Lyric timing applied.'))return;
+  const c=states.selected;
+  refreshTiming(c,keep);
+  const start=wordsOf(c)[target]?.parts[0]?.from??0;
+  const style=styleOptions();
+  stopAt=displayEnd(states.cues,states.cues.indexOf(c),holdSeconds(style),style);
+  const local=plan(c,style,Infinity);
+  if(local && c.start+local.end>stopAt+.001){
+    $('timingHint').textContent='Timing saved. The next screen cuts this preview short by '+Math.round((c.start+local.end-stopAt)*1000)+' ms.';
+  }
+  seek(c.start+Math.max(0,start-.25));play();
+};
+
 function selectCue(cue) {
   lyricDraftFields.clear();
   states.selected = cue;
@@ -537,7 +638,7 @@ function selectCue(cue) {
   $('mergeNext').disabled=index<0 || index===states.cues.length-1;
   for (const [entry,button] of cueButtons) button.setAttribute('aria-pressed',String(entry===cue));
   if (!cue) return;
-  $('cueText').value = cueText(cue);
+  $('cueText').value = cueText(cue);refreshTiming(cue);
   $('cueStart').value = Number(cue.start.toFixed(3));
   $('cueEnd').value = Number(cue.end.toFixed(3));
 }
@@ -726,7 +827,7 @@ function editedCue(cue){
   if(start<0 || end<=start || !text) throw Error('Enter lyrics and an end time after the start.');
   const changed=text===cueText(cue)?cue:editText(cue,text);
   const ratio=(end-start)/(cue.end-cue.start);
-  return {...changed,start,end,parts:changed.parts.map(p=>p.from===null?p:{...p,from:p.from*ratio,to:p.to*ratio})};
+  return withTiming({...changed,start,end,parts:changed.parts.map(p=>p.from===null?p:{...p,from:p.from*ratio,to:p.to*ratio})});
 }
 function wordMeasure(){
   const ctx=document.createElement('canvas').getContext('2d');
@@ -741,7 +842,7 @@ function applyLyrics(transform,message){
     rememberLyrics(); pause();
     states.cues=changes.flat().sort((a,b)=>a.start-b.start);
     states.selected=selected;
-    updateCues(); report(message);
+    updateCues(); report(message);return true;
   }catch(error){report(error.message,true);}
 }
 $('arrange').onclick=()=>{
@@ -768,13 +869,16 @@ function joinCues(first,second){
   for(const cue of [first,second]){
     const offset=cue.start-start;
     for(const part of cue.parts){
-      parts.push(part.from===null?{...part}:{...part,from:offset+part.from,to:offset+part.to});
+      const merged={...part,inMs:part.inMs??cue.inMs};
+      if(cue===first && cue.stayMs!=null && part.stayMs==null)merged.stayMs=cue.stayMs;
+      if(part.from!==null){merged.from+=offset;merged.to+=offset;}
+      parts.push(merged);
     }
     if(cue===first && parts.length && !/\s$/.test(parts.at(-1).text) && !/^\s/.test(second.parts[0]?.text||'')){
       parts.at(-1).text+=' ';
     }
   }
-  return {...first,start,end:Math.max(first.end,second.end),estimated:Boolean(first.estimated||second.estimated),parts};
+  return {...first,inMs:undefined,stayMs:second.stayMs,start,end:Math.max(first.end,second.end),estimated:Boolean(first.estimated||second.estimated),parts};
 }
 function mergeNeighbour(direction){
   const selected=states.selected,index=states.cues.indexOf(selected);
@@ -1058,8 +1162,12 @@ async function savePortable(kind) {
   download(new Blob([JSON.stringify(data)],{type:'application/json'}),name+'.karaoke-'+kind+'.json');
   report(project&&linkedMedia?'Project saved. Reattach '+linkedMedia+' when reopening.':'Saved '+kind+' file.');
 }
+function validMotion(p){
+  return (p.inMs==null||Number.isFinite(p.inMs)&&p.inMs>=0&&p.inMs<=5000)
+    && (p.stayMs==null||Number.isFinite(p.stayMs)&&p.stayMs>=0&&p.stayMs<=30000);
+}
 function validCue(c){
-  return c && Number.isFinite(c.start)&&Number.isFinite(c.end)&&c.start>=0&&c.end>c.start&&Array.isArray(c.parts)&&c.parts.length&&c.parts.every(p=>p&&typeof p.text==='string'&&(p.from===null&&p.to===null||Number.isFinite(p.from)&&Number.isFinite(p.to)&&p.from>=0&&p.to>=p.from));
+  return c && validMotion(c) && Number.isFinite(c.start)&&Number.isFinite(c.end)&&c.start>=0&&c.end>c.start&&Array.isArray(c.parts)&&c.parts.length&&c.parts.every(p=>p&&validMotion(p)&&typeof p.text==='string'&&(p.from===null&&p.to===null||Number.isFinite(p.from)&&Number.isFinite(p.to)&&p.from>=0&&p.to>=p.from));
 }
 async function openPortable(file,kind){
   const d=JSON.parse(await file.text()), project=kind==='project';

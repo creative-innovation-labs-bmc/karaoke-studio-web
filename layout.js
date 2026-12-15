@@ -1,6 +1,6 @@
 // Keep the original syllable fragments inside each word. A timing tag that
 // covers several words is subdivided only within its original interval.
-function wordsOf(cue) {
+export function wordsOf(cue) {
   const words = [];
   let current;
   for (const part of cue.parts) {
